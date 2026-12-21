@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 课表窗口：周次、设备偏好与导入。临时查看周末只存在当前窗口。 */
-import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getVersion } from '@tauri-apps/api/app';
 import { open as openFileDialog, ask, message } from '@tauri-apps/plugin-dialog';
@@ -17,6 +17,7 @@ const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
 const isMobile = /android|iphone|ipad/i.test(navigator.userAgent);
 const settings = useTemplateRef<HTMLDialogElement>('settings');
+const settingsOpen = ref(false);
 const isImporting = ref(false);
 const isCheckingUpdate = ref(false);
 const themes = {
@@ -134,6 +135,13 @@ async function handleImport(): Promise<void> {
   }
 }
 
+/** 首屏不创建设置表单，关闭后释放控件和提示词副本。 */
+async function openSettings(): Promise<void> {
+  settingsOpen.value = true;
+  await nextTick();
+  settings.value?.showModal();
+}
+
 /** 使用桌面窗口的实际状态判断最大化与还原。 */
 async function toggleMaximize(): Promise<void> {
   const maximized = await appWindow.isMaximized();
@@ -213,17 +221,17 @@ async function checkForUpdates(silent = false): Promise<void> {
       </div>
       <div class="week-controls">
         <button class="nav-btn" aria-label="上一周" :disabled="selectedWeek <= 1" @click="selectedWeek--">‹</button>
-        <button class="week-display" @click="settings?.showModal()">第 {{ selectedWeek }} 周</button>
+        <button class="week-display" @click="openSettings">第 {{ selectedWeek }} 周</button>
         <button class="nav-btn" aria-label="下一周" @click="selectedWeek++">›</button>
       </div>
-      <button class="settings-btn-glass" @click="settings?.showModal()" title="设置" aria-label="设置">
+      <button class="settings-btn-glass" @click="openSettings" title="设置" aria-label="设置">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2Z" />
         </svg>
       </button>
     </header>
 
-    <dialog ref="settings" aria-labelledby="settings-title" @click.self="settings?.close()">
+    <dialog v-if="settingsOpen" ref="settings" aria-labelledby="settings-title" @click.self="settings?.close()" @close="settingsOpen = false">
       <div class="panel">
         <h2 id="settings-title">设置</h2>
         <label>主题风格

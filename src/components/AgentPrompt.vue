@@ -18,7 +18,10 @@ async function copyPrompt(): Promise<void> {
     reset = window.setTimeout(() => { copied.value = false; }, 2500);
   } catch {
     manual.value?.showModal();
-    field.value?.select();
+    if (field.value) {
+      field.value.value = prompt;
+      field.value.select();
+    }
   }
 }
 
@@ -33,7 +36,7 @@ onUnmounted(() => window.clearTimeout(reset));
     <div class="panel">
       <h2>请手动复制提示词</h2>
       <span>设备未允许自动复制，请复制下方文字。</span>
-      <textarea ref="field" aria-label="Agent 提示词" :value="prompt" rows="9" readonly></textarea>
+      <textarea ref="field" aria-label="Agent 提示词" rows="9" readonly></textarea>
       <button class="close-btn" type="button" @click="manual?.close()">关闭</button>
     </div>
   </dialog>
