@@ -4,9 +4,15 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      android_tag:
+        description: 仅为已有的草稿版本补打安卓包（如 v1.2.0）
+        required: true
+        type: string
 
 jobs:
   release-desktop:
+    if: github.event_name == 'push'
     permissions:
       contents: write
     strategy:
@@ -60,6 +66,8 @@ jobs:
           prerelease: false
 
   release-android:
+    env:
+      RELEASE_TAG: ${{ inputs.android_tag || github.ref_name }}
     permissions:
       contents: write
     strategy:
@@ -73,6 +81,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - name: 确认标签版本，手动补打仅允许草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$RELEASE_TAG" = "v$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft)" = true
+          fi
+          echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -103,6 +123,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install NDK
         run: sdkmanager "ndk;27.0.12077973"
@@ -127,17 +149,13 @@ jobs:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload-keystore.jks
         run: ${{ matrix.command }}
 
-      - name: Get Version
-        id: get_version
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
-
       - name: Rename APK
         run: |
           find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -type f -exec mv {} oh-my-class-schedule_${{ env.VERSION }}_android_${{ matrix.label }}.apk \;
 
       - name: Upload Android Assets
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           draft: true # Ensure it is a draft so you can review before publishing
           files: oh-my-class-schedule_${{ env.VERSION }}_android_${{ matrix.label }}.apk
