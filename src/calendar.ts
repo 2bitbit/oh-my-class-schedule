@@ -8,8 +8,9 @@ export function localDate(now: Date): string {
 }
 
 /** 传入设备本地的纯日期，不受当前翻到的教学周影响。 */
-export function isSaturday(today: string): boolean {
-	return new Date(today).getUTCDay() === 6;
+export function isWeekend(today: string): boolean {
+	const day = new Date(today).getUTCDay();
+	return day === 6 || day === 0;
 }
 
 /** 返回所选教学周的周一，保持旧版「第一周周一」的存储含义。 */

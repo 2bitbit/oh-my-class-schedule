@@ -8,7 +8,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { readFile } from '@tauri-apps/plugin-fs';
 import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
-import { currentWeek, firstMonday, isSaturday, localDate } from './calendar';
+import { currentWeek, firstMonday, isWeekend, localDate } from './calendar';
 import ScheduleGrid from './components/ScheduleGrid.vue';
 import AgentPrompt from './components/AgentPrompt.vue';
 import { parseSchedule, prepareCourse, type ScheduledCourse } from './schedule';
@@ -38,7 +38,7 @@ const autoUpdateEnabled = ref(localStorage.getItem(UPDATE_KEY) === 'true');
 const sundayFirst = ref(localStorage.getItem(SUNDAY_KEY) !== 'false');
 const today = ref(localDate(new Date()));
 const weekendOverride = ref<boolean>();
-const showWeekend = computed(() => weekendOverride.value ?? isSaturday(today.value));
+const showWeekend = computed(() => weekendOverride.value ?? isWeekend(today.value));
 const savedStart = localStorage.getItem(DATE_KEY);
 const startSemDate = ref(firstMonday(savedStart && Number.isFinite(Date.parse(savedStart)) ? savedStart : today.value, sundayFirst.value));
 const thisWeek = computed(() => Math.max(1, currentWeek(today.value, startSemDate.value, sundayFirst.value)));
@@ -212,7 +212,7 @@ async function checkForUpdates(silent = false): Promise<void> {
         <h1><span class="desktop-title">Oh My Class Schedule</span><span class="mobile-title">OMCS</span></h1>
         <button type="button" class="weekend-btn" aria-label="临时显示无课的周末" :aria-pressed="showWeekend"
           :title="showWeekend ? '恢复自动折叠无课周末' : '临时显示无课的周末'" @click="weekendOverride = !showWeekend">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
             <path d="M2 12Q6 4.5 12 4.5T22 12Q18 19.5 12 19.5T2 12Z" />
             <circle cx="12" cy="12" r="3.2" />
             <path v-if="!showWeekend" d="M3 3L21 21" />
@@ -353,6 +353,7 @@ button:disabled { cursor: default; opacity: 0.5; }
   margin-top: env(safe-area-inset-top);
   display: grid;
   grid-template-columns: 1fr auto 1fr;
+  column-gap: 16px;
   align-items: center;
   padding: 6px 12px;
   background: rgba(255, 255, 255, 0.12);
@@ -369,6 +370,7 @@ h1 { margin: 0; font-size: 1.35rem; background: linear-gradient(90deg, #6366f1, 
 .week-controls { width: clamp(150px, 30vw, 600px); justify-content: space-between; border-radius: 20px; }
 .week-display { font-weight: 700; white-space: nowrap; min-height: 34px; border-radius: 6px; font-variant-numeric: tabular-nums; }
 .weekend-btn, .nav-btn, .settings-btn-glass { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0; }
+.weekend-btn { width: 28px; height: 28px; border-radius: 8px; }
 .settings-btn-glass { justify-self: end; }
 .weekend-btn[aria-pressed='true'] { color: var(--action); }
 .nav-btn { font-size: 1.5rem; line-height: 1; border-radius: 50%; }
@@ -423,7 +425,6 @@ dialog::backdrop { background: rgba(13, 17, 30, 0.46); backdrop-filter: blur(4px
 @media (max-width: 400px) {
   .app-header { padding: 6px; }
   .logo-area { gap: 2px; }
-  .weekend-btn { width: 32px; }
   .week-controls { width: 138px; gap: 0; }
   .week-display { font-size: 0.9375rem; }
   .nav-btn { width: 32px; }

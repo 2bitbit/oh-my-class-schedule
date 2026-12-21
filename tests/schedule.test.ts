@@ -4,7 +4,7 @@ import test from "node:test";
 import {
 	currentWeek,
 	firstMonday,
-	isSaturday,
+	isWeekend,
 	localDate,
 	weekDays,
 } from "../src/calendar.ts";
@@ -12,10 +12,11 @@ import { defaultTimes, isTimeRange, slotLabel } from "../src/times.ts";
 
 const monday = "2026-09-07";
 
-test("只有本地周六默认展开无课周末，不依赖周首日或所查看的周次", () => {
+test("本地周六、周日默认展开无课周末，工作日默认折叠", () => {
 	for (const hour of [0, 23]) {
-		for (let date = 6; date <= 13; date++) {
-			assert.equal(isSaturday(localDate(new Date(2026, 8, date, hour, 59))), date === 12);
+		for (let date = 6; date <= 14; date++) {
+			const today = localDate(new Date(2026, 8, date, hour, 59));
+			assert.equal(isWeekend(today), [6, 12, 13].includes(date), today);
 		}
 	}
 });
