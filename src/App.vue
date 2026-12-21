@@ -12,6 +12,7 @@ import { currentWeek, firstMonday, isWeekend, localDate } from './calendar';
 import ScheduleGrid from './components/ScheduleGrid.vue';
 import AgentPrompt from './components/AgentPrompt.vue';
 import { parseSchedule, prepareCourse, type ScheduledCourse } from './schedule';
+import { useWeekNavigation } from './week-navigation';
 
 const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
@@ -43,6 +44,7 @@ const savedStart = localStorage.getItem(DATE_KEY);
 const startSemDate = ref(firstMonday(savedStart && Number.isFinite(Date.parse(savedStart)) ? savedStart : today.value, sundayFirst.value));
 const thisWeek = computed(() => Math.max(1, currentWeek(today.value, startSemDate.value, sundayFirst.value)));
 const selectedWeek = ref(thisWeek.value);
+const turnWeek = useWeekNavigation(selectedWeek, useTemplateRef<HTMLElement>('scheduleApp'));
 let midnight: number;
 
 watch(currentTheme, value => localStorage.setItem(THEME_KEY, value));
@@ -191,7 +193,7 @@ async function checkForUpdates(silent = false): Promise<void> {
 </script>
 
 <template>
-  <main class="app-container" :data-theme="currentTheme">
+  <main ref="scheduleApp" class="app-container" :data-theme="currentTheme">
     <div v-if="!isMobile" class="custom-titlebar" data-tauri-drag-region>
       <button @click="appWindow.minimize()" title="最小化">
         <svg width="12" height="12" viewBox="0 0 12 12"><rect y="5" width="12" height="2" fill="currentColor" /></svg>
@@ -220,9 +222,9 @@ async function checkForUpdates(silent = false): Promise<void> {
         </button>
       </div>
       <div class="week-controls">
-        <button class="nav-btn" aria-label="上一周" :disabled="selectedWeek <= 1" @click="selectedWeek--">‹</button>
-        <button class="week-display" @click="openSettings">第 {{ selectedWeek }} 周</button>
-        <button class="nav-btn" aria-label="下一周" @click="selectedWeek++">›</button>
+        <button class="nav-btn" aria-label="上一周" :disabled="selectedWeek <= 1" @click="turnWeek(-1)">‹</button>
+        <span role="status" aria-atomic="true" class="week-label"><span class="week-display">第 {{ selectedWeek }} 周</span></span>
+        <button class="nav-btn" aria-label="下一周" @click="turnWeek(1)">›</button>
       </div>
       <button class="settings-btn-glass" @click="openSettings" title="设置" aria-label="设置">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -368,12 +370,14 @@ h1 { margin: 0; font-size: 1.35rem; background: linear-gradient(90deg, #6366f1, 
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
 }
 .week-controls { width: clamp(150px, 30vw, 600px); justify-content: space-between; border-radius: 20px; }
-.week-display { font-weight: 700; white-space: nowrap; min-height: 34px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.week-label { position: relative; font-weight: 700; white-space: nowrap; user-select: none; font-variant-numeric: tabular-nums; }
+.week-display { display: block; }
 .weekend-btn, .nav-btn, .settings-btn-glass { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0; }
 .weekend-btn { width: 28px; height: 28px; border-radius: 8px; }
 .settings-btn-glass { justify-self: end; }
 .weekend-btn[aria-pressed='true'] { color: var(--action); }
 .nav-btn { font-size: 1.5rem; line-height: 1; border-radius: 50%; }
+.nav-btn:not(:disabled):active { background-color: var(--glass-bg); color: var(--action); }
 .app-header button:not(:disabled):hover, .secondary-btn:hover, .close-btn:hover { background-color: rgba(128, 128, 160, 0.16); }
 .content-area { flex: 1; min-height: 0; overflow: auto; padding-bottom: env(safe-area-inset-bottom); }
 .empty-state { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
@@ -426,7 +430,7 @@ dialog::backdrop { background: rgba(13, 17, 30, 0.46); backdrop-filter: blur(4px
   .app-header { padding: 6px; }
   .logo-area { gap: 2px; }
   .week-controls { width: 138px; gap: 0; }
-  .week-display { font-size: 0.9375rem; }
+  .week-label { font-size: 0.9375rem; }
   .nav-btn { width: 32px; }
   .panel { padding: 16px; }
 }

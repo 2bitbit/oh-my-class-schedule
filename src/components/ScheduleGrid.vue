@@ -79,7 +79,7 @@ function loadTimes(): TimeRange[] {
         <div class="header-cell" :class="{ 'is-today-header': day.date === today }"
           :style="{ gridColumn: i + 2 }" :aria-current="day.date === today ? 'date' : undefined">
           <span>{{ day.name }}</span>
-          <time :datetime="day.date">{{ day.date.slice(-5).replace('-', '.') }}</time>
+          <time :datetime="day.date"><span class="week-date">{{ day.date.slice(-5).replace('-', '.') }}</span></time>
         </div>
         <div class="grid-column-bg" :class="{ 'is-today-column': day.date === today }" :style="{ gridColumn: i + 2 }"></div>
       </template>
@@ -117,13 +117,16 @@ function loadTimes(): TimeRange[] {
 <style scoped>
 .schedule-container {
   height: 100%;
-  overflow: auto;
+  overflow: hidden auto;
   padding: 4px;
   box-sizing: border-box;
 }
 
 .schedule-grid {
+  position: relative;
   display: grid;
+  /* 裁掉卡片横向进出的余量，窄屏仍可纵向滚动到晚课。 */
+  overflow-x: clip;
   grid-template-columns: 44px repeat(var(--days), minmax(0, 1fr));
   grid-template-rows: 34px repeat(var(--rows), minmax(30px, 1fr));
   gap: 2px;
@@ -145,10 +148,13 @@ function loadTimes(): TimeRange[] {
 
 .header-cell {
   grid-row: 1;
+  overflow: hidden;
   background: var(--glass-bg);
   font-weight: 700;
 }
 
+.header-cell time { position: relative; }
+.week-date { display: block; }
 .header-cell time, .time-cell span {
   font-weight: 500;
   font-size: 0.6875rem;
@@ -179,13 +185,14 @@ function loadTimes(): TimeRange[] {
 .grid-column-bg {
   grid-row: 2 / -1;
   background: rgba(255, 255, 255, 0.08);
+  border: 1px solid transparent;
   border-radius: 4px;
   pointer-events: none;
 }
 
 .is-today-column {
   background: rgba(255, 255, 255, 0.14);
-  border: 1px solid var(--glass-border);
+  border-color: var(--glass-border);
 }
 
 .is-today-header {
@@ -203,6 +210,12 @@ function loadTimes(): TimeRange[] {
 }
 
 .course-wrapper { overflow: hidden; z-index: 1; contain: layout paint; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 和日期一起切换前景及底色，避免两种颜色在插值途中失去对比。 */
+  .header-cell { transition: color 0s var(--week-handoff, 0s), background-color 0s var(--week-handoff, 0s); }
+  .grid-column-bg { transition: background-color 160ms ease-out, border-color 160ms ease-out; }
+}
 
 @media (max-width: 400px) {
   .schedule-grid { grid-template-columns: 38px repeat(var(--days), minmax(0, 1fr)); }
