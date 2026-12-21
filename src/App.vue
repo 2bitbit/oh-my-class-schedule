@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 课表窗口：周次、设备偏好与导入。临时查看周末只存在当前窗口。 */
-import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getVersion } from '@tauri-apps/api/app';
 import { open as openFileDialog, ask, message } from '@tauri-apps/plugin-dialog';
@@ -8,11 +8,10 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { readFile } from '@tauri-apps/plugin-fs';
 import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
-import { currentWeek, firstMonday, localDate } from './calendar';
+import { currentWeek, firstMonday, isSaturday, localDate } from './calendar';
 import ScheduleGrid from './components/ScheduleGrid.vue';
 import AgentPrompt from './components/AgentPrompt.vue';
-import { parseSchedule, placement } from './schedule';
-import type { Course } from './types';
+import { parseSchedule, prepareCourse, type ScheduledCourse } from './schedule';
 
 const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
@@ -31,12 +30,14 @@ const DATE_KEY = 'oh-my-schedule-start-date';
 const UPDATE_KEY = 'oh-my-schedule-auto-update';
 const SUNDAY_KEY = 'oh-my-schedule-sunday-first';
 
-const courses = ref<Course[]>(loadCourses());
+// 课表只会整份替换，无需递归代理每条记录和周次区间。
+const courses = shallowRef(loadCourses());
 const currentTheme = ref(localStorage.getItem(THEME_KEY) || 'glass');
 const autoUpdateEnabled = ref(localStorage.getItem(UPDATE_KEY) === 'true');
 const sundayFirst = ref(localStorage.getItem(SUNDAY_KEY) !== 'false');
-const showWeekend = ref(false);
 const today = ref(localDate(new Date()));
+const weekendOverride = ref<boolean>();
+const showWeekend = computed(() => weekendOverride.value ?? isSaturday(today.value));
 const savedStart = localStorage.getItem(DATE_KEY);
 const startSemDate = ref(firstMonday(savedStart && Number.isFinite(Date.parse(savedStart)) ? savedStart : today.value, sundayFirst.value));
 const thisWeek = computed(() => Math.max(1, currentWeek(today.value, startSemDate.value, sundayFirst.value)));
@@ -83,7 +84,7 @@ function setStart(event: Event): void {
 }
 
 /** 读取旧版课程时不改写原数据。 */
-function loadCourses(): Course[] {
+function loadCourses(): ScheduledCourse[] {
   const saved = localStorage.getItem(TASKS_KEY);
   if (!saved) return [];
   try {
@@ -91,11 +92,17 @@ function loadCourses(): Course[] {
     if (!Array.isArray(data) || !data.every(c => c && typeof c.time === 'string' && typeof c.connection === 'string' && typeof c.name === 'string')) {
       throw new Error('本地课表格式不正确');
     }
-    const invalid = data.filter(c => !placement(c));
-    if (invalid.length) {
-      void message(`有 ${invalid.length} 条旧记录无法定位：${invalid.map(c => c.name).join('、')}。原数据未改动，请核对节次和周次后重新导入。`, { kind: 'warning' });
+    const invalid: string[] = [];
+    const result: ScheduledCourse[] = [];
+    for (const course of data) {
+      const entry = prepareCourse(course, result.length);
+      if (entry) result.push(entry);
+      else invalid.push(course.name);
     }
-    return data;
+    if (invalid.length) {
+      void message(`有 ${invalid.length} 条旧记录无法定位：${invalid.join('、')}。原数据未改动，请核对节次和周次后重新导入。`, { kind: 'warning' });
+    }
+    return result;
   } catch (error) {
     console.error('无法读取本地课表', error);
     void message('无法读取本地课表，原数据未改动。请检查后重新导入。', { kind: 'error' });
@@ -117,7 +124,7 @@ async function handleImport(): Promise<void> {
       throw new Error('请先将课表另存为 UTF-8 编码的 TXT 文件。');
     }
     const next = parseSchedule(text);
-    localStorage.setItem(TASKS_KEY, JSON.stringify(next));
+    localStorage.setItem(TASKS_KEY, JSON.stringify(next.map(entry => entry.course)));
     courses.value = next;
     settings.value?.close();
   } catch (err) {
@@ -177,11 +184,6 @@ async function checkForUpdates(silent = false): Promise<void> {
 
 <template>
   <main class="app-container" :data-theme="currentTheme">
-    <div v-if="currentTheme === 'glass'" class="background-globes" aria-hidden="true">
-      <div class="globe globe-1"></div><div class="globe globe-2"></div><div class="globe globe-3"></div>
-    </div>
-    <div v-if="currentTheme === 'neon'" class="background-grid" aria-hidden="true"></div>
-
     <div v-if="!isMobile" class="custom-titlebar" data-tauri-drag-region>
       <button @click="appWindow.minimize()" title="最小化">
         <svg width="12" height="12" viewBox="0 0 12 12"><rect y="5" width="12" height="2" fill="currentColor" /></svg>
@@ -201,7 +203,7 @@ async function checkForUpdates(silent = false): Promise<void> {
       <div class="logo-area">
         <h1><span class="desktop-title">Oh My Class Schedule</span><span class="mobile-title">OMCS</span></h1>
         <button type="button" class="weekend-btn" aria-label="临时显示无课的周末" :aria-pressed="showWeekend"
-          :title="showWeekend ? '恢复自动折叠无课周末' : '临时显示无课的周末'" @click="showWeekend = !showWeekend">
+          :title="showWeekend ? '恢复自动折叠无课周末' : '临时显示无课的周末'" @click="weekendOverride = !showWeekend">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
             <path d="M2 12Q6 4.5 12 4.5T22 12Q18 19.5 12 19.5T2 12Z" />
             <circle cx="12" cy="12" r="3.2" />
@@ -266,7 +268,9 @@ button:disabled { cursor: default; opacity: 0.5; }
 :focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .app-container {
   --primary-color: #4f46e5;
-  --bg-gradient: linear-gradient(135deg, #e0c3fc, #8ec5fc);
+  --bg-gradient: radial-gradient(circle at 10% 10%, #a5b4fc99, transparent 45%),
+    radial-gradient(circle at 55% 48%, #67e8f98c, transparent 42%),
+    radial-gradient(circle at 82% 94%, #f9a8d4a6, transparent 54%), linear-gradient(135deg, #e0c3fc, #8ec5fc);
   --text-main: #1e293b;
   --glass-bg: rgba(255, 255, 255, 0.55);
   --glass-border: rgba(255, 255, 255, 0.6);
@@ -290,7 +294,9 @@ button:disabled { cursor: default; opacity: 0.5; }
 }
 [data-theme='neon'] {
   --primary-color: #0ff;
-  --bg-gradient: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+  --bg-gradient: linear-gradient(#00ffff1a 1px, transparent 1px) 0 0 / 40px 40px,
+    linear-gradient(90deg, #00ffff1a 1px, transparent 1px) 0 0 / 40px 40px,
+    linear-gradient(135deg, #0f0c29, #302b63, #24243e);
   --text-main: #fff;
   --glass-bg: rgba(10, 10, 20, 0.65);
 }
@@ -330,18 +336,6 @@ button:disabled { cursor: default; opacity: 0.5; }
   --glass-bg: #fff;
   --glass-border: #eaeaea;
 }
-.background-globes, .background-grid { position: absolute; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
-.background-grid {
-  background-image: linear-gradient(#00ffff1a 1px, transparent 1px), linear-gradient(90deg, #00ffff1a 1px, transparent 1px);
-  background-size: 40px 40px;
-  animation: gridMove 20s linear infinite;
-}
-@keyframes gridMove { to { background-position: 0 40px; } }
-.globe { position: absolute; border-radius: 50%; filter: blur(80px); opacity: 0.6; animation: float 20s infinite ease-in-out; }
-.globe-1 { width: 400px; height: 400px; background: #a5b4fc; top: -100px; left: -100px; }
-.globe-2 { width: 500px; height: 500px; background: #f9a8d4; bottom: -150px; right: -100px; animation-delay: -5s; }
-.globe-3 { width: 300px; height: 300px; background: #67e8f9; top: 40%; left: 30%; animation-delay: -10s; }
-@keyframes float { 50% { transform: translate(30px, -30px); } }
 
 .custom-titlebar { display: flex; justify-content: flex-end; background: rgba(0, 0, 0, 0.15); padding: 0 8px; user-select: none; }
 .custom-titlebar button { width: 46px; height: 32px; }

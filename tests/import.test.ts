@@ -18,10 +18,10 @@ test("Agent 示例直接可导入，单双周和单节不会错位", () => {
 test("兼容旧标题、周次空格、英文星期和 Windows 文本", () => {
 	const text = "\uFEFF第一一一大节\r\n\r\n数学\r\n01~04小节\r\n[1, 3-5] Sunday\r\n教室\r\n教师";
 	const courses = parseSchedule(text);
-	assert.equal(courses[0].section, "第一一一大节");
+	assert.equal(courses[0].course.section, "第一一一大节");
 	assert.equal(coursesForWeek(courses, 4)[0].day, "日");
 	assert.equal(coursesForWeek(courses, 2).length, 0);
-	assert.equal(coursesForWeek([{...courses[0], connection: "[] 星期六"}], 12)[0].day, "六");
+	assert.equal(coursesForWeek(parseSchedule(text.replace("[1, 3-5] Sunday", "[] 星期六")), 12)[0].day, "六");
 });
 
 test("不展开巨大的周次区间，也不混入非本周的周末课", () => {
@@ -30,9 +30,16 @@ test("不展开巨大的周次区间，也不混入非本周的周末课", () =>
 	assert.equal(coursesForWeek(courses, 2).length, 1);
 });
 
+test("切周复用同一条课的计算结果，持久化不包含渲染字段", () => {
+	const courses = parseSchedule(sample);
+	assert.equal(coursesForWeek(courses, 1)[0], coursesForWeek(courses, 2)[0]);
+	assert.deepEqual(Object.keys(courses[0].course).sort(),
+		["connection", "location", "name", "section", "teacher", "time"]);
+});
+
 test("兼容逐项带周字的旧格式，地点末尾的大节不当作标题", () => {
 	const courses = parseSchedule("课程\n第01~02小节\n[1周, 3周] 星期一\n自习室第一大节\n教师");
-	assert.equal(coursesForWeek(courses, 3)[0].location, "自习室第一大节");
+	assert.equal(coursesForWeek(courses, 3)[0].course.location, "自习室第一大节");
 	assert.equal(coursesForWeek(courses, 2).length, 0);
 });
 

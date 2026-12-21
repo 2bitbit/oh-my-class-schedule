@@ -2,13 +2,12 @@
 /** 表头和课程使用同一列顺序，不让周末折叠影响课程所在的日期。 */
 import { computed, ref, useTemplateRef } from 'vue';
 import { weekDays } from '../calendar';
-import { coursesForWeek } from '../schedule';
+import { coursesForWeek, type ScheduledCourse } from '../schedule';
 import { defaultTimes, isTimeRange, slotLabel, type TimeRange } from '../times';
-import type { Course } from '../types';
 import CourseCard from './CourseCard.vue';
 
 const props = defineProps<{
-  courses: Course[];
+  courses: ScheduledCourse[];
   theme: string;
   currentWeek: number;
   startDate: string;
@@ -27,6 +26,7 @@ const columns = computed(() => Object.fromEntries(days.value.map((day, i) => [da
 
 const TIMES_KEY = 'oh-my-schedule-times';
 const times = ref<TimeRange[]>(loadTimes());
+const labels = computed(() => Array.from({ length: rows.value }, (_, i) => slotLabel(times.value, i + 1)));
 const editor = useTemplateRef<HTMLDialogElement>('editor');
 const group = ref(0);
 const draft = ref<TimeRange>(['', '']);
@@ -85,18 +85,16 @@ function loadTimes(): TimeRange[] {
       </template>
 
       <button v-for="slot in rows" :key="slot" type="button" class="time-cell" :style="{ gridRow: slot + 1 }"
-        :aria-label="`第 ${slot} 节 ${slotLabel(times, slot)}，修改时间`" title="修改上课时间" @click="editTime(slot)">
+        :aria-label="`第 ${slot} 节 ${labels[slot - 1]}，修改时间`" title="修改上课时间" @click="editTime(slot)">
         <strong>{{ slot }}</strong>
-        <span>{{ slotLabel(times, slot) || '设置' }}</span>
+        <span>{{ labels[slot - 1] || '设置' }}</span>
       </button>
       <div v-for="line in [6, 10]" :key="`line-${line}`" class="time-divider" :style="{ gridRow: line }"></div>
 
-      <TransitionGroup name="course" :key="days.map(day => day.name).join('') + rows">
-        <div v-for="(course, index) in active" :key="`${course.name}-${course.day}-${course.time}-${index}`"
-          class="course-wrapper" :style="{ gridColumn: columns[course.day], gridRow: `${course.start + 1} / ${course.end + 2}` }">
-          <CourseCard :course="course" :theme="theme" />
-        </div>
-      </TransitionGroup>
+      <div v-for="entry in active" :key="`course-${entry.id}`" class="course-wrapper"
+        :style="{ gridColumn: columns[entry.day], gridRow: `${entry.start + 1} / ${entry.end + 2}` }">
+        <CourseCard :course="entry.course" :theme="theme" />
+      </div>
     </div>
 
     <dialog ref="editor" aria-labelledby="time-title" @click.self="editor?.close()">
@@ -204,9 +202,7 @@ function loadTimes(): TimeRange[] {
   opacity: 0.16;
 }
 
-.course-wrapper { overflow: hidden; z-index: 1; }
-.course-enter-active, .course-leave-active { transition: opacity 180ms ease-out; }
-.course-enter-from, .course-leave-to { opacity: 0; }
+.course-wrapper { overflow: hidden; z-index: 1; contain: layout paint; }
 
 @media (max-width: 400px) {
   .schedule-grid { grid-template-columns: 38px repeat(var(--days), minmax(0, 1fr)); }

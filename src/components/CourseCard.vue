@@ -104,36 +104,14 @@ const colorStyle = computed(() => {
   color: var(--card-text);
   border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  cursor: pointer;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  transition: transform 0.18s ease-out;
   overflow: hidden;
   box-sizing: border-box;
   position: relative;
 }
 
-/* 卡片光泽效果 */
-.course-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: -100%;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.15), transparent);
-  transition: left 0.5s ease;
-  pointer-events: none;
-}
-
-.course-card:hover {
-  transform: translateY(-2px) scale(1.02);
-  z-index: 15;
-  box-shadow: var(--card-shadow), 0 8px 16px rgba(0, 0, 0, 0.15);
-}
-
-.course-card:hover::before {
-  left: 100%;
+@media (hover: hover) {
+  .course-card:hover { transform: translateY(-2px) scale(1.02); }
 }
 
 .course-name {

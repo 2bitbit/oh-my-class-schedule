@@ -7,6 +7,11 @@ export function localDate(now: Date): string {
 	return iso(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
 }
 
+/** 传入设备本地的纯日期，不受当前翻到的教学周影响。 */
+export function isSaturday(today: string): boolean {
+	return new Date(today).getUTCDay() === 6;
+}
+
 /** 返回所选教学周的周一，保持旧版「第一周周一」的存储含义。 */
 export function firstMonday(date: string, sundayFirst: boolean): string {
 	const day = new Date(date).getUTCDay();

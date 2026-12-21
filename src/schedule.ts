@@ -1,7 +1,9 @@
 /** TXT 导入和本地课表共用节次、周次及星期解析规则。 */
 import type { Course } from "./types";
 
-interface Placement {
+export interface ScheduledCourse {
+	readonly id: number;
+	readonly course: Course;
 	day: string;
 	start: number;
 	end: number;
@@ -11,9 +13,9 @@ interface Placement {
 const englishDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /** 逐门验证，全部通过才返回。保留旧版字段，导入失败不会覆盖现有课表。 */
-export function parseSchedule(text: string): Course[] {
+export function parseSchedule(text: string): ScheduledCourse[] {
 	const lines = text.split(/\r?\n/).map((line, i) => ({ text: line.trim(), line: i + 1 })).filter((row) => row.text);
-	const courses: Course[] = [];
+	const courses: ScheduledCourse[] = [];
 	let section = "";
 	for (let i = 0; i < lines.length;) {
 		const { text: name, line } = lines[i];
@@ -26,8 +28,8 @@ export function parseSchedule(text: string): Course[] {
 		if (!teacher) {
 			throw new Error(`第 ${line} 行「${name}」记录不完整，请依次填写课程名、节次、周次和星期、地点、教师。`);
 		}
-		const course = { name, section, time, connection, location, teacher };
-		if (!placement(course)) {
+		const course = prepareCourse({ name, section, time, connection, location, teacher }, courses.length);
+		if (!course) {
 			throw new Error(`第 ${line} 行「${name}」的节次或周次有误。请按 01~02小节、[1-16周] 星期一 的格式填写。`);
 		}
 		courses.push(course);
@@ -38,16 +40,12 @@ export function parseSchedule(text: string): Course[] {
 }
 
 /** 仅选本周上课的记录；不按周次上限展开数组。 */
-export function coursesForWeek(courses: Course[], week: number): (Course & Placement)[] {
-	return courses.flatMap((course) => {
-		const slot = placement(course);
-		if (!slot?.weeks.some(([from, to]) => from <= week && week <= to)) return [];
-		return [{ ...course, ...slot }];
-	});
+export function coursesForWeek(courses: ScheduledCourse[], week: number): ScheduledCourse[] {
+	return courses.filter(c => c.weeks.some(([from, to]) => from <= week && week <= to));
 }
 
 /** 兼容旧版的空周次（每周）、不带「周」的列表及英文星期。 */
-export function placement(course: Course): Placement | null {
+export function prepareCourse(course: Course, id: number): ScheduledCourse | null {
 	const time = course.time.match(/^\[?第?\s*(\d{1,2})(?:\s*[~～-]\s*(\d{1,2}))?\s*(?:小?节)?\]?$/);
 	const when = course.connection.match(/^\[(.*?)\]\s*(\S+)$/);
 	if (!time || !when) return null;
@@ -68,5 +66,5 @@ export function placement(course: Course): Placement | null {
 			weeks.push([from, to]);
 		}
 	}
-	return { day, start, end, weeks };
+	return { id, course, day, start, end, weeks };
 }
