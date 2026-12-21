@@ -97,7 +97,7 @@ const colorStyle = computed(() => {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 5px;
+  gap: 3px;
   padding: 2px 3px;
   border-radius: 6px;
   background-color: var(--card-bg);
@@ -149,32 +149,35 @@ const colorStyle = computed(() => {
   word-break: break-all;
 }
 
-.course-info {
-  font-size: 60%;
-  opacity: 0.9;
-  transform-origin: top left;
-}
-
 .info-row {
   display: flex;
   overflow: hidden;
-  transform: scale(0.80);
-  transform-origin: left;
-  width: 130%;
-  font-size: clamp(8px, 1.8vw, 12px);
+  overflow-wrap: anywhere;
+  font-size: clamp(9px, 1.6vw, 11px);
 }
 
 .course-info {
   flex: 1;
   display: flex;
   flex-direction: column;
+  line-height: 1.25;
+  min-height: 0;
 }
 
 .info-weeks {
-  font-size: 0.8em;
+  font-size: 0.625rem;
   opacity: 0.85;
   text-align: right;
   margin-top: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 420px) {
+  .course-card { padding-inline: 2px; }
+  .course-name { font-size: 10px; }
+  .info-weeks { font-size: 9px; }
 }
 
 .icon {

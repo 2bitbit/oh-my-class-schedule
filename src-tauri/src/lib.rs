@@ -1,18 +1,8 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-mod parser;
-use parser::Course;
+//! 注册平台插件和窗口效果。课表在本地 WebView 中解析，无需往返传输全文。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use tauri::Manager;
 
-#[tauri::command]
-fn import_schedule(content: String) -> Result<Vec<Course>, String> {
-    parser::parse_schedule_file(&content)
-}
-
-#[tauri::command]
-fn get_app_version(app: tauri::AppHandle) -> String {
-    app.package_info().version.to_string()
-}
-
+/// 启动桌面或移动应用。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -30,7 +20,7 @@ pub fn run() {
     builder
         .setup(|_app| {
             // 应用平台特定的窗口效果
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             {
                 let window = _app.get_webview_window("main").unwrap();
 
@@ -53,7 +43,6 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![import_schedule, get_app_version])
         .run(tauri::generate_context!())
         .expect("运行 Tauri 应用时出错");
 }

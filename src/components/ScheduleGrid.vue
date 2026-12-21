@@ -1,408 +1,215 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-
+/** 表头和课程使用同一列顺序，不让周末折叠影响课程所在的日期。 */
+import { computed, ref, useTemplateRef } from 'vue';
+import { weekDays } from '../calendar';
+import { coursesForWeek } from '../schedule';
+import { defaultTimes, isTimeRange, slotLabel, type TimeRange } from '../times';
 import type { Course } from '../types';
 import CourseCard from './CourseCard.vue';
-import { isCourseActiveInWeek, getWeekNumber } from '../utils';
 
 const props = defineProps<{
   courses: Course[];
-  theme?: string;
-  currentWeek?: number;
-  startDate?: string;
+  theme: string;
+  currentWeek: number;
+  startDate: string;
+  today: string;
+  sundayFirst: boolean;
+  showWeekend: boolean;
 }>();
 
-// Simple headers as requested: "一"..."日"
-const days = ['一', '二', '三', '四', '五', '六', '日'];
-const dayMap: Record<string, number> = {
-  '星期一': 0, '星期二': 1, '星期三': 2, '星期四': 3, '星期五': 4, '星期六': 5, '星期日': 6,
-  'Monday': 0, 'Tuesday': 1, 'Wednesday': 2, 'Thursday': 3, 'Friday': 4, 'Saturday': 5, 'Sunday': 6
-};
-// Map simplified header back to index for date calc
-const headerIndexMap: Record<string, number> = {
-  '一': 0, '二': 1, '三': 2, '四': 3, '五': 4, '六': 5, '日': 6
-};
-
-// 12 slots for the day
-// Calculate visible time slots (auto-hide 11-12 if empty)
-const timeSlots = computed(() => {
-  const maxSlot = parsedCourses.value.reduce((max, c) => {
-    // gridRowEnd is (endSlot + 2), so endSlot is (gridRowEnd - 2)
-    const endSlot = c.gridRowEnd - 2;
-    return Math.max(max, endSlot);
-  }, 10); // Minimum 10 slots
-
-  // If max used slot is <= 10, show 10 slots. Otherwise show 12.
-  const count = maxSlot > 10 ? 12 : 10;
-  return Array.from({ length: count }, (_, i) => i + 1);
+const active = computed(() => coursesForWeek(props.courses, props.currentWeek));
+const days = computed(() => {
+  const weekend = props.showWeekend || active.value.some(c => c.day === '六' || c.day === '日');
+  return weekDays(props.startDate, props.currentWeek, props.sundayFirst, weekend);
 });
+const rows = computed(() => active.value.some(c => c.end > 10) ? 12 : 10);
+const columns = computed(() => Object.fromEntries(days.value.map((day, i) => [day.name, i + 2])));
 
-interface GridCourse extends Course {
-  gridColumn: number;
-  gridRowStart: number;
-  gridRowEnd: number;
-  dayIndex: number;
+const TIMES_KEY = 'oh-my-schedule-times';
+const times = ref<TimeRange[]>(loadTimes());
+const editor = useTemplateRef<HTMLDialogElement>('editor');
+const group = ref(0);
+const draft = ref<TimeRange>(['', '']);
+const error = ref('');
+
+/** 使用独立草稿；取消、Esc 或点击遮罩都不会更改原时间。 */
+function editTime(slot: number): void {
+  group.value = Math.floor((slot - 1) / 2);
+  draft.value = [...(times.value[group.value] ?? ['', ''])];
+  error.value = '';
+  editor.value?.showModal();
 }
 
-const parsedCourses = computed<GridCourse[]>(() => {
-  return props.courses.filter(c => {
-    // If currentWeek is provided, check if course is active
-    if (props.currentWeek) {
-      return isCourseActiveInWeek(c.connection, props.currentWeek);
-    }
-    return true;
-  }).map(c => {
-    const dayStr = c.connection.split(' ').find(s => s.startsWith('星期') || dayMap[s] !== undefined);
-    const dayIndex = dayStr ? dayMap[dayStr] : -1;
-
-    const nums = c.time.match(/\d+/g);
-    let start = 1;
-    let end = 1;
-    if (nums && nums.length >= 2) {
-      start = parseInt(nums[0]);
-      end = parseInt(nums[1]);
-    }
-
-    return {
-      ...c,
-      dayIndex,
-      gridColumn: dayIndex + 2, // +1 because time column is first, +1 because grid is 1-based
-      gridRowStart: start + 1, // +1 because header row
-      gridRowEnd: end + 2 // +1 for header, +1 for exclusive end
-    };
-  }).filter(c => c.gridColumn > 1);
-});
-
-// Calculate if we need to show Saturday and Sunday
-const showWeekend = computed(() => {
-  // Check if any visible course is on Sat(5) or Sun(6)
-  return parsedCourses.value.some(c => c.dayIndex === 5 || c.dayIndex === 6);
-});
-
-const visibleDays = computed(() => {
-  if (showWeekend.value) {
-    return days;
-  } else {
-    return days.slice(0, 5); // Only Mon-Fri
+/** 只在完整、有效的时间段写入本地后更新表格。 */
+function saveTime(): void {
+  if (!isTimeRange(draft.value)) {
+    error.value = '结束时间要晚于开始时间。';
+    return;
   }
-});
-
-// Calculate Today's Index (0-6, Mon-Sun)
-const todayIndex = computed(() => {
-  const day = new Date().getDay(); // 0 is Sunday
-  return (day + 6) % 7; // Convert to 0=Mon, 6=Sun
-});
-
-// Calculate the REAL current week number based on start date
-const realCurrentWeek = computed(() => {
-  if (!props.startDate) return -1;
-  return getWeekNumber(new Date(), new Date(props.startDate));
-});
-
-const gridStyle = computed(() => {
-  // Uses 8 columns always (Time + 7 Days).
-  // If weekend hidden, last 2 columns animate to 0fr.
-  // We use 0.0001fr to allow transition interpolation (0fr sometimes doesn't animate in some browsers).
-  const weekendWidth = showWeekend.value ? '1fr' : '0.0001fr';
-
-  return {
-    gridTemplateColumns: `28px repeat(5, minmax(0, 1fr)) repeat(2, minmax(0, ${weekendWidth}))`
-  };
-});
-
-function getDateString(dayName: string): string {
-  if (!props.startDate || !props.currentWeek) return '';
-
-  const start = new Date(props.startDate);
-  const dayIndex = headerIndexMap[dayName];
-  // Calculate offset: (Week - 1) * 7 + DayIndex
-  const offset = (props.currentWeek - 1) * 7 + dayIndex;
-
-  const targetDate = new Date(start);
-  targetDate.setDate(start.getDate() + offset);
-
-  // Format: MM.DD
-  const m = (targetDate.getMonth() + 1).toString().padStart(2, '0');
-  const d = targetDate.getDate().toString().padStart(2, '0');
-  return `${m}.${d}`;
-}
-
-function isToday(dayName: string): boolean {
-  // 1. Check if the viewed week is the actual current week
-  if (props.currentWeek && realCurrentWeek.value !== -1 && props.currentWeek !== realCurrentWeek.value) {
-    return false;
+  const next = times.value.slice();
+  next[group.value] = draft.value;
+  try {
+    localStorage.setItem(TIMES_KEY, JSON.stringify(next));
+    times.value = next;
+    editor.value?.close();
+  } catch {
+    error.value = '保存失败，请检查设备存储空间。';
   }
-
-  // 2. Check if the day matches today
-  const dayIndex = headerIndexMap[dayName];
-  return dayIndex === todayIndex.value;
 }
 
+/** 新安装使用五组默认时间，有第十一、十二节时可以补设第六组。 */
+function loadTimes(): TimeRange[] {
+  const saved = localStorage.getItem(TIMES_KEY);
+  if (saved === null) return defaultTimes;
+  try {
+    const value: unknown = JSON.parse(saved);
+    if (Array.isArray(value) && [5, 6].includes(value.length) && value.every(isTimeRange)) return value;
+    throw new Error('节次时间格式不正确');
+  } catch (cause) {
+    console.error('无法读取节次时间，暂用默认时间', cause);
+    return defaultTimes;
+  }
+}
 </script>
 
 <template>
   <div class="schedule-container">
-    <div class="schedule-grid" :style="gridStyle">
-      <!-- Header Row -->
-      <div class="header-cell time-header" style="visibility: hidden;"></div>
-      <div v-for="(day) in visibleDays" :key="day" class="header-cell day-header"
-        :class="{ 'is-today-header': isToday(day) }">
-        <span class="day-name">{{ day }}</span>
-        <span class="day-date">{{ getDateString(day) }}</span>
-      </div>
+    <div class="schedule-grid" :style="{ '--days': days.length, '--rows': rows }">
+      <template v-for="(day, i) in days" :key="day.name">
+        <div class="header-cell" :class="{ 'is-today-header': day.date === today }"
+          :style="{ gridColumn: i + 2 }" :aria-current="day.date === today ? 'date' : undefined">
+          <span>{{ day.name }}</span>
+          <time :datetime="day.date">{{ day.date.slice(-5).replace('-', '.') }}</time>
+        </div>
+        <div class="grid-column-bg" :class="{ 'is-today-column': day.date === today }" :style="{ gridColumn: i + 2 }"></div>
+      </template>
 
-      <!-- Time Slots (Rows) -->
-      <div v-for="slot in timeSlots" :key="`slot-${slot}`" class="time-cell" :style="{ gridRow: slot + 1 }">
-        {{ slot }}
-      </div>
+      <button v-for="slot in rows" :key="slot" type="button" class="time-cell" :style="{ gridRow: slot + 1 }"
+        :aria-label="`第 ${slot} 节 ${slotLabel(times, slot)}，修改时间`" title="修改上课时间" @click="editTime(slot)">
+        <strong>{{ slot }}</strong>
+        <span>{{ slotLabel(times, slot) || '设置' }}</span>
+      </button>
+      <div v-for="line in [6, 10]" :key="`line-${line}`" class="time-divider" :style="{ gridRow: line }"></div>
 
-      <!-- Grid Lines/Background for reference -->
-      <!-- We use full length for index to match column positions -->
-      <!-- WARN: For columns, we don't have 'day' string easily mapped if we just loop number.
-           Better to loop visibleDays again to act as columns. -->
-      <div v-for="(day, i) in visibleDays" :key="`bg-day-${day}`" class="grid-column-bg"
-        :class="{ 'is-today-column': isToday(day) }" :style="{ gridColumn: i + 2, gridRow: '2 / -1' }"></div>
-
-      <!-- Visual Separators -->
-      <!-- Morning/Afternoon Divider (After 4th slot) -->
-      <div class="time-divider" style="grid-row: 6; grid-column: 1 / -1; margin-top: -2px;">
-        <div class="divider-line"></div>
-      </div>
-      <!-- Afternoon/Evening Divider (After 8th slot) -->
-      <div class="time-divider" style="grid-row: 10; grid-column: 1 / -1; margin-top: -2px;">
-        <div class="divider-line"></div>
-      </div>
-
-      <!-- Courses -->
-      <TransitionGroup name="course" tag="div" style="display: contents">
-        <div v-for="(course) in parsedCourses" :key="`${course.name}-${course.dayIndex}-${course.time}`"
-          class="course-wrapper" :style="{
-            gridColumn: course.gridColumn,
-            gridRowStart: course.gridRowStart,
-            gridRowEnd: course.gridRowEnd,
-            // When weekend hidden, grid cols 7 & 8 shrink to 0.
-            // We should hide content in them to avoid overflow/mess, BUT
-            // during 'leave' animation we might want them to fade.
-            // Since the column width shrinks, opacity fade is good. 
-            // We only force hide if it's NOT leaving? 
-            // Actually, simply letting them clip or overflow:hidden in the cell is best.
-            // course-wrapper has overflow:hidden.
-            // So just let standard Vue transition handle removal.
-            // display: 'block' is fine.
-          }">
-          <CourseCard :course="course" :theme="props.theme" />
+      <TransitionGroup name="course" :key="days.map(day => day.name).join('') + rows">
+        <div v-for="(course, index) in active" :key="`${course.name}-${course.day}-${course.time}-${index}`"
+          class="course-wrapper" :style="{ gridColumn: columns[course.day], gridRow: `${course.start + 1} / ${course.end + 2}` }">
+          <CourseCard :course="course" :theme="theme" />
         </div>
       </TransitionGroup>
     </div>
+
+    <dialog ref="editor" aria-labelledby="time-title" @click.self="editor?.close()">
+      <form class="panel" @submit.prevent="saveTime" @input="error = ''">
+        <h2 id="time-title">第 {{ group * 2 + 1 }}–{{ group * 2 + 2 }} 节</h2>
+        <div class="time-fields">
+          <label>开始时间<input type="time" required v-model="draft[0]" /></label>
+          <label>结束时间<input type="time" required v-model="draft[1]" /></label>
+        </div>
+        <span v-if="error" role="alert">{{ error }}</span>
+        <div class="time-fields">
+          <button class="secondary-btn" type="button" @click="editor?.close()">取消</button>
+          <button class="import-btn" type="submit">保存</button>
+        </div>
+      </form>
+    </dialog>
   </div>
 </template>
 
 <style scoped>
-/* Base Styles with cleaner, adaptive layout */
 .schedule-container {
-  width: 100%;
   height: 100%;
-  overflow: hidden;
-  /* contain grid */
+  overflow: auto;
   padding: 4px;
-  /* Minimal padding */
   box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
 }
 
 .schedule-grid {
   display: grid;
-  /* grid-template-columns is set dynamically via inline style */
-  /* Header row + data rows. Use 1fr to strictly fit container height */
-  grid-template-rows: 30px repeat(v-bind('timeSlots.length'), minmax(0, 1fr));
+  grid-template-columns: 44px repeat(var(--days), minmax(0, 1fr));
+  grid-template-rows: 34px repeat(var(--rows), minmax(30px, 1fr));
   gap: 2px;
-  flex-grow: 1;
   height: 100%;
-  /* Force fill */
-  min-width: 0;
-  position: relative;
-  transition: all 0.3s ease;
-  /* Smooth resize */
+  font-variant-numeric: tabular-nums;
 }
 
-/* Mobile Optimizations - remove fallback min-width */
-@media (max-width: 768px) {
-  .schedule-grid {
-    min-width: 0;
-  }
-}
-
-.header-cell {
-  background: var(--glass-bg);
-  /* Use theme variable */
-  backdrop-filter: var(--card-backdrop);
-  /* Use theme variable */
-  border-radius: 4px;
+.header-cell, .time-cell {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 600;
-  color: var(--text-main);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
-  /* position: sticky not needed if container doesn't scroll */
-  z-index: 20;
-  font-size: 0.8em;
-}
-
-.day-header {
-  font-size: 0.8em;
   flex-direction: column;
-  /* Stack name and date */
-  gap: 1px;
-  line-height: 1;
-  padding: 2px 0;
+  gap: 2px;
+  line-height: 1.1;
+  border-radius: 5px;
+  color: var(--text-main);
+  font-size: 0.8125rem;
 }
 
-.day-name {
+.header-cell {
+  grid-row: 1;
+  background: var(--glass-bg);
   font-weight: 700;
 }
 
-.day-date {
-  font-size: 0.75em;
-  opacity: 0.6;
-  font-weight: 400;
-  font-family: 'Consolas', monospace;
-  /* Monospace for alignment */
+.header-cell time, .time-cell span {
+  font-weight: 500;
+  font-size: 0.6875rem;
+  opacity: 0.86;
+  white-space: nowrap;
 }
 
 .time-cell {
   grid-column: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: bold;
-  opacity: 0.6;
-  font-size: 0.65em;
-  color: var(--text-main);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: inherit;
 }
 
-/* Paper Theme Low Contrast Fix */
-:global(.app-container[style*="--glass-bg: rgba(255, 255, 255, 0.95)"] .time-cell),
-/* Or cleaner: check prop via class? But style is scoped. Better to rely on --text-main. 
-   Paper theme sets --text-main to #333. Opacity 0.6 makes it ~#888 on white. 
-   We want it darker. */
-.time-cell {
-  /* Dynamic opacity boost for light themes if needed, or just remove opacity */
-  opacity: 0.8;
+.time-cell:hover, .time-cell:focus-visible, .time-cell:active {
+  background: var(--glass-bg);
 }
 
+.time-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+[role="alert"] { color: light-dark(#ae2525, #ffaeae); }
 .grid-column-bg {
+  grid-row: 2 / -1;
   background: rgba(255, 255, 255, 0.08);
   border-radius: 4px;
   pointer-events: none;
-  transition: all 0.3s ease;
 }
 
 .is-today-column {
-  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.05));
+  background: rgba(255, 255, 255, 0.14);
   border: 1px solid var(--glass-border);
-  box-shadow: inset 0 0 20px rgba(255, 255, 255, 0.05);
-  /* Subtle glow */
 }
 
 .is-today-header {
-  background: var(--primary-color) !important;
-  color: #fff !important;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
-}
-
-.is-today-header .day-date {
-  opacity: 0.9;
-  color: rgba(255, 255, 255, 0.9);
+  background: var(--primary-color);
+  color: var(--on-primary, white);
 }
 
 .time-divider {
-  z-index: 5;
+  grid-column: 1 / -1;
   pointer-events: none;
-  height: 0;
-  position: relative;
-  display: flex;
-  align-items: center;
+  margin-top: -2px;
+  height: 1px;
+  background: var(--text-main);
+  opacity: 0.16;
 }
 
-.divider-line {
-  width: 100%;
-  height: 2px;
-  background: linear-gradient(90deg, transparent 0%, var(--card-border) 10%, var(--card-border) 90%, transparent 100%);
-  opacity: 0.8;
-  box-shadow: 0 0 5px rgba(255, 255, 255, 0.2);
-}
+.course-wrapper { overflow: hidden; z-index: 1; }
+.course-enter-active, .course-leave-active { transition: opacity 180ms ease-out; }
+.course-enter-from, .course-leave-to { opacity: 0; }
 
-
-/* Course Animations */
-.course-move,
-.course-enter-active,
-.course-leave-active {
-  transition: all 0.5s cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-
-.course-enter-from,
-.course-leave-to {
-  opacity: 0;
-  transform: scale(0.85) translateY(10px);
-  filter: blur(4px);
-  /* Glassy fade effect */
-}
-
-/* Ensure leaving items are taken out of flow (optional if grid position is static)
-   But for grid, leaving items usually stay in their cell until gone.
-   Overlapping is handled by z-index usually. */
-/* Ensure leaving items are taken out of flow (optional if grid position is static)
-   But for grid, leaving items usually stay in their cell until gone.
-   Overlapping is handled by z-index usually. */
-.course-leave-active {
-  /* Using position: absolute creates sizing issues in Grid. 
-     Just letting them overlap in the same grid cell works fine for cross-fade. */
-  z-index: 1;
-  /* Lower than entering items */
-  /* Remove width/height 100% as that referred to container, causing explosion */
-  pointer-events: none;
-  /* Don't block clicks while fading */
-}
-
-.course-enter-active {
-  z-index: 5;
-  /* Ensure new item is on top */
-}
-
-.course-wrapper {
-  /* transition handled by transition-group classes above */
-  z-index: 10;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  /* Ensure card stays in cell */
-}
-
-/* Scrollbar styling */
-.schedule-container::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-
-.schedule-container::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.schedule-container::-webkit-scrollbar-thumb {
-  background: rgba(100, 100, 100, 0.2);
-  border-radius: 4px;
-}
-
-.schedule-container::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 100, 100, 0.3);
-}
-
-@media (prefers-color-scheme: dark) {
-  .grid-column-bg {
-    background: rgba(255, 255, 255, 0.05);
-  }
+@media (max-width: 400px) {
+  .schedule-grid { grid-template-columns: 38px repeat(var(--days), minmax(0, 1fr)); }
+  .header-cell time, .time-cell span { font-size: 0.625rem; }
 }
 </style>

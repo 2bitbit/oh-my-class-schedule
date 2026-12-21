@@ -2404,7 +2404,6 @@ dependencies = [
 name = "oh-my-class-schedule"
 version = "1.1.0"
 dependencies = [
- "serde",
  "serde_json",
  "tauri",
  "tauri-build",

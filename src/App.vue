@@ -1,324 +1,174 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { getVersion } from "@tauri-apps/api/app";
+/** 课表窗口：周次、设备偏好与导入。临时查看周末只存在当前窗口。 */
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getVersion } from '@tauri-apps/api/app';
 import { open as openFileDialog, ask, message } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { readTextFile } from '@tauri-apps/plugin-fs';
+import { readFile } from '@tauri-apps/plugin-fs';
 import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
-import ScheduleGrid from "./components/ScheduleGrid.vue";
-import type { Course } from "./types";
-import { getWeekNumber } from "./utils";
+import { currentWeek, firstMonday, localDate } from './calendar';
+import ScheduleGrid from './components/ScheduleGrid.vue';
+import AgentPrompt from './components/AgentPrompt.vue';
+import { parseSchedule, placement } from './schedule';
+import type { Course } from './types';
 
-// 窗口控制函数
 const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
-
-async function minimizeWindow() {
-  try {
-    await appWindow.minimize();
-  } catch (e) {
-    console.error('最小化失败:', e);
-  }
-}
-
-async function toggleMaximize() {
-  try {
-    if (await appWindow.isMaximized()) {
-      await appWindow.unmaximize();
-      isMaximized.value = false;
-    } else {
-      await appWindow.maximize();
-      isMaximized.value = true;
-    }
-  } catch (e) {
-    console.error('最大化切换失败:', e);
-  }
-}
-
-async function closeWindow() {
-  try {
-    await appWindow.close();
-  } catch (e) {
-    console.error('关闭窗口失败:', e);
-  }
-}
-
-const courses = ref<Course[]>([]);
+const isMobile = /android|iphone|ipad/i.test(navigator.userAgent);
+const settings = useTemplateRef<HTMLDialogElement>('settings');
 const isImporting = ref(false);
-
-const themes = [
-  { name: '玻璃拟态', value: 'glass' },
-  { name: '霓虹深渊', value: 'neon' },
-  { name: '雅致纸白', value: 'paper' },
-  { name: '暗夜模式', value: 'dark' },
-  { name: '森之静谧', value: 'forest' },
-  { name: '落日余晖', value: 'sunset' },
-  { name: '极简主义', value: 'minimal' },
-];
-const currentTheme = ref('glass');
-
-// Week Management
-const startSemDate = ref<string>(new Date().toISOString().split('T')[0]); // YYYY-MM-DD
-const selectedWeek = ref(1);
-const showSettings = ref(false);
-
-// Auto Update
-const autoUpdateEnabled = ref(false);
 const isCheckingUpdate = ref(false);
-const isMobile = ref(false); // Platform check
+const themes = {
+  glass: '玻璃拟态', neon: '霓虹深渊', paper: '雅致纸白', dark: '暗夜模式',
+  forest: '森之静谧', sunset: '落日余晖', minimal: '极简主义',
+};
 
-// Persistence Keys
 const TASKS_KEY = 'oh-my-schedule-data';
 const THEME_KEY = 'oh-my-schedule-theme';
 const DATE_KEY = 'oh-my-schedule-start-date';
 const UPDATE_KEY = 'oh-my-schedule-auto-update';
+const SUNDAY_KEY = 'oh-my-schedule-sunday-first';
+
+const courses = ref<Course[]>(loadCourses());
+const currentTheme = ref(localStorage.getItem(THEME_KEY) || 'glass');
+const autoUpdateEnabled = ref(localStorage.getItem(UPDATE_KEY) === 'true');
+const sundayFirst = ref(localStorage.getItem(SUNDAY_KEY) !== 'false');
+const showWeekend = ref(false);
+const today = ref(localDate(new Date()));
+const savedStart = localStorage.getItem(DATE_KEY);
+const startSemDate = ref(firstMonday(savedStart && Number.isFinite(Date.parse(savedStart)) ? savedStart : today.value, sundayFirst.value));
+const thisWeek = computed(() => Math.max(1, currentWeek(today.value, startSemDate.value, sundayFirst.value)));
+const selectedWeek = ref(thisWeek.value);
+let midnight: number;
+
+watch(currentTheme, value => localStorage.setItem(THEME_KEY, value));
+watch(autoUpdateEnabled, value => localStorage.setItem(UPDATE_KEY, String(value)));
+watch(sundayFirst, value => localStorage.setItem(SUNDAY_KEY, String(value)));
+watch(startSemDate, value => {
+  localStorage.setItem(DATE_KEY, value);
+  selectedWeek.value = thisWeek.value;
+});
+// 跨日或更改周首日时，只跟随当前周，不打断正在翻看别周的用户。
+watch(thisWeek, (week, previous) => {
+  if (selectedWeek.value === previous) selectedWeek.value = week;
+});
 
 onMounted(() => {
-  // 平台检测先执行
-  const ua = navigator.userAgent.toLowerCase();
-  if (ua.includes('android') || ua.includes('iphone') || ua.includes('ipad')) {
-    isMobile.value = true;
-  }
+  // 即使用户未手动选择开学日，下一周重启也不能重新变成第一周。
+  if (!savedStart) localStorage.setItem(DATE_KEY, startSemDate.value);
+  refreshToday();
+  document.addEventListener('visibilitychange', refreshToday);
+  if (autoUpdateEnabled.value) checkForUpdates(true);
+});
+onUnmounted(() => {
+  window.clearTimeout(midnight);
+  document.removeEventListener('visibilitychange', refreshToday);
+});
 
-  const savedTheme = localStorage.getItem(THEME_KEY);
-  if (savedTheme) {
-    currentTheme.value = savedTheme;
-  }
+/** 本地午夜或从后台返回时更新日期，不轮询系统时钟。 */
+function refreshToday(): void {
+  window.clearTimeout(midnight);
+  const now = new Date();
+  today.value = localDate(now);
+  midnight = window.setTimeout(refreshToday, now.setHours(24, 0, 0, 0) - Date.now() + 1);
+}
 
-  const savedCourses = localStorage.getItem(TASKS_KEY);
-  if (savedCourses) {
-    try {
-      courses.value = JSON.parse(savedCourses);
-    } catch (e) {
-      console.error("无法解析保存的课表", e);
+/** 选择任意一天时对齐到该教学周的周一；清空输入不覆盖旧值。 */
+function setStart(event: Event): void {
+  const field = event.target as HTMLInputElement;
+  if (field.value && field.validity.valid) startSemDate.value = firstMonday(field.value, sundayFirst.value);
+  field.value = startSemDate.value;
+}
+
+/** 读取旧版课程时不改写原数据。 */
+function loadCourses(): Course[] {
+  const saved = localStorage.getItem(TASKS_KEY);
+  if (!saved) return [];
+  try {
+    const data: unknown = JSON.parse(saved);
+    if (!Array.isArray(data) || !data.every(c => c && typeof c.time === 'string' && typeof c.connection === 'string' && typeof c.name === 'string')) {
+      throw new Error('本地课表格式不正确');
     }
+    const invalid = data.filter(c => !placement(c));
+    if (invalid.length) {
+      void message(`有 ${invalid.length} 条旧记录无法定位：${invalid.map(c => c.name).join('、')}。原数据未改动，请核对节次和周次后重新导入。`, { kind: 'warning' });
+    }
+    return data;
+  } catch (error) {
+    console.error('无法读取本地课表', error);
+    void message('无法读取本地课表，原数据未改动。请检查后重新导入。', { kind: 'error' });
+    return [];
   }
+}
 
-  const savedDate = localStorage.getItem(DATE_KEY);
-  if (savedDate) {
-    startSemDate.value = savedDate;
-  }
-
-  // Calculate current week on load
-  const now = new Date();
-  const start = new Date(startSemDate.value);
-  const w = getWeekNumber(now, start);
-  selectedWeek.value = w > 0 ? w : 1;
-
-  // Load auto update setting
-  const savedAutoUpdate = localStorage.getItem(UPDATE_KEY);
-  if (savedAutoUpdate) {
-    autoUpdateEnabled.value = JSON.parse(savedAutoUpdate);
-  }
-
-  if (autoUpdateEnabled.value) {
-    checkForUpdates(true);
-  }
-});
-
-watch(currentTheme, (newTheme) => {
-  localStorage.setItem(THEME_KEY, newTheme);
-});
-
-watch(autoUpdateEnabled, (newValue) => {
-  localStorage.setItem(UPDATE_KEY, JSON.stringify(newValue));
-});
-
-watch(courses, (newCourses) => {
-  localStorage.setItem(TASKS_KEY, JSON.stringify(newCourses));
-}, { deep: true });
-
-watch(startSemDate, (newDate) => {
-  localStorage.setItem(DATE_KEY, newDate);
-  // Re-calc week if date changes?
-  const now = new Date();
-  const start = new Date(newDate);
-  const w = getWeekNumber(now, start);
-  selectedWeek.value = w > 0 ? w : 1;
-});
-
-const rootStyle = computed(() => {
-  switch (currentTheme.value) {
-    case 'neon':
-      return {
-        '--primary-color': '#0ff',
-        '--bg-gradient': 'linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%)',
-        '--text-main': '#fff',
-        '--glass-bg': 'rgba(10, 10, 20, 0.65)',
-        '--glass-border': 'rgba(0, 255, 255, 0.2)',
-        '--card-backdrop': 'blur(12px)',
-        '--accent-gradient': 'linear-gradient(to right, #00f260, #0575e6)',
-      };
-    case 'paper':
-      return {
-        '--primary-color': '#444',
-        '--bg-gradient': '#f7f5f0',
-        '--text-main': '#333',
-        '--glass-bg': 'rgba(255, 255, 255, 0.95)',
-        '--glass-border': 'rgba(0, 0, 0, 0.05)',
-        '--card-backdrop': 'none',
-        '--accent-gradient': 'linear-gradient(to right, #444, #777)',
-      };
-    case 'dark':
-      return {
-        '--primary-color': '#bb86fc',
-        '--bg-gradient': '#121212',
-        '--text-main': '#e0e0e0',
-        '--glass-bg': 'rgba(35, 35, 35, 0.85)',
-        '--glass-border': 'rgba(255, 255, 255, 0.08)',
-        '--card-backdrop': 'blur(12px)',
-        '--accent-gradient': 'linear-gradient(to right, #bb86fc, #3700b3)',
-      };
-    case 'forest':
-      return {
-        '--primary-color': '#2e7d32',
-        '--bg-gradient': 'linear-gradient(135deg, #2b580c 0%, #639a67 100%)',
-        '--text-main': '#f1f8e9',
-        '--glass-bg': 'rgba(20, 50, 20, 0.6)',
-        '--glass-border': 'rgba(165, 214, 167, 0.2)',
-        '--card-backdrop': 'blur(8px)',
-        '--accent-gradient': 'linear-gradient(to right, #66bb6a, #43a047)',
-      };
-    case 'sunset':
-      return {
-        '--primary-color': '#ff7043',
-        '--bg-gradient': 'linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%)',
-        '--text-main': '#5d4037',
-        '--glass-bg': 'rgba(255, 255, 255, 0.6)',
-        '--glass-border': 'rgba(255, 204, 188, 0.6)',
-        '--card-backdrop': 'blur(8px)',
-        '--accent-gradient': 'linear-gradient(to right, #ff7043, #ffab91)',
-      };
-    case 'minimal':
-      return {
-        '--primary-color': '#000',
-        '--bg-gradient': '#ffffff',
-        '--text-main': '#000',
-        '--glass-bg': 'rgba(255,255,255,0.9)',
-        '--glass-border': '#eaeaea',
-        '--card-backdrop': 'none',
-        '--accent-gradient': 'linear-gradient(to right, #000, #444)',
-      };
-    case 'glass':
-    default:
-      return {
-        '--primary-color': '#4f46e5',
-        '--bg-gradient': 'linear-gradient(135deg, #e0c3fc 0%, #8ec5fc 100%)',
-        '--text-main': '#1e293b',
-        '--glass-bg': 'rgba(255, 255, 255, 0.55)',
-        '--glass-border': 'rgba(255, 255, 255, 0.6)',
-        '--card-backdrop': 'blur(10px)',
-        '--accent-gradient': 'linear-gradient(to right, #6366f1, #d946ef)',
-      };
-  }
-});
-
-async function handleImport() {
+/** 校验完整份 TXT 并持久化成功后才替换当前课表。 */
+async function handleImport(): Promise<void> {
   try {
     isImporting.value = true;
-    const path = await openFileDialog({
-      filters: [{
-        name: 'Schedule File',
-        extensions: ['txt']
-      }]
-    });
-
-    if (path) {
-      const filePath = typeof path === 'string' ? path : (path as any).path;
-      const content = await readTextFile(filePath);
-      courses.value = await invoke("import_schedule", { content });
-      // Close modal on success
-      showSettings.value = false;
+    const path = await openFileDialog({ filters: [{ name: '课表文件', extensions: ['txt'] }] });
+    if (!path) return;
+    const bytes = await readFile(path);
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error('请先将课表另存为 UTF-8 编码的 TXT 文件。');
     }
+    const next = parseSchedule(text);
+    localStorage.setItem(TASKS_KEY, JSON.stringify(next));
+    courses.value = next;
+    settings.value?.close();
   } catch (err) {
-    console.error("Failed to import schedule:", err);
-    alert("导入失败: " + err);
+    await message(`${err instanceof Error ? err.message : err}\n原课表未改动。`, { title: '导入失败', kind: 'error' });
   } finally {
     isImporting.value = false;
   }
 }
 
-async function openWebTool() {
-  await openUrl('https://2bitbit.github.io/oh-my-class-schedule/');
+/** 使用桌面窗口的实际状态判断最大化与还原。 */
+async function toggleMaximize(): Promise<void> {
+  const maximized = await appWindow.isMaximized();
+  if (maximized) await appWindow.unmaximize();
+  else await appWindow.maximize();
+  isMaximized.value = !maximized;
 }
 
-async function checkForUpdates(silent = false) {
-  // const RELEASES_URL = 'https://github.com/2bitbit/oh-my-class-schedule/releases/latest';
-
+/** 手机跳转到发布页，桌面沿用签名更新通道。 */
+async function checkForUpdates(silent = false): Promise<void> {
   try {
     isCheckingUpdate.value = true;
-
-    // 移动端：直接提供下载链接
-    // 移动端：手动检查 GitHub Release
-    if (isMobile.value) {
-      const currentVersion = await getVersion();
-      // Fetch latest release from GitHub API
+    if (isMobile) {
+      const current = await getVersion();
       const response = await fetch('https://api.github.com/repos/2bitbit/oh-my-class-schedule/releases/latest');
-      if (!response.ok) {
-        throw new Error(`GitHub API Error: ${response.statusText}`);
-      }
+      if (!response.ok) throw new Error(`请求失败：${response.status}`);
       const data = await response.json();
-      const latestVersion = data.tag_name.replace(/^v/, '');
-
-      // Simple semver compare (assuming x.y.z format)
-      if (latestVersion !== currentVersion) {
-        // Found new version
-        const yes = await ask(
-          `发现新版本 v${latestVersion} (当前 v${currentVersion})\n\n更新内容:\n${data.body || '无描述'}\n\n安卓版需要手动下载更新。`,
-          {
-            title: '发现新版本',
-            kind: 'info',
-            okLabel: '前往下载',
-            cancelLabel: '取消'
-          }
-        );
-        if (yes) {
-          await openUrl(data.html_url); // Go to release page
-        }
-      } else if (!silent) {
-        // Latest
-        await message('当前已是最新版本', {
-          title: '检查更新',
-          kind: 'info',
-          okLabel: '确定',
+      const latest = data.tag_name.replace(/^v/, '');
+      if (latest !== current) {
+        const yes = await ask(`发现新版本 v${latest}（当前 v${current}）\n\n${data.body || ''}\n\n安卓版需要手动下载更新。`, {
+          title: '发现新版本', kind: 'info', okLabel: '前往下载', cancelLabel: '取消',
         });
+        if (yes) await openUrl(data.html_url);
+        return;
       }
-      return;
-    }
-
-    // 桌面端：自动检测并下载更新
-    const update = await check();
-    if (update && update.available) {
-      const yes = await ask(
-        `发现新版本 v${update.version}\n\n更新内容:\n${update.body}`,
-        {
-          title: 'Oh My Schedule 更新',
-          kind: 'info',
-          okLabel: '立即更新',
-          cancelLabel: '稍后'
+    } else {
+      const update = await check();
+      if (update?.available) {
+        const yes = await ask(`发现新版本 v${update.version}\n\n${update.body || ''}`, {
+          title: 'Oh My Class Schedule 更新', kind: 'info', okLabel: '立即更新', cancelLabel: '稍后',
+        });
+        if (yes) {
+          await update.downloadAndInstall();
+          await relaunch();
         }
-      );
-      if (yes) {
-        await update.downloadAndInstall();
-        await relaunch();
+        return;
       }
-    } else if (!silent) {
-      await message('当前已是最新版本', {
-        title: '检查更新',
-        kind: 'info',
-        okLabel: '确定'
-      });
     }
+    if (!silent) await message('当前已是最新版本', { title: '检查更新', kind: 'info', okLabel: '确定' });
   } catch (error) {
-    console.error(error);
-    if (!silent) {
-      // Catch specific error for missing release file (common on first install)
-      await ask(`检查更新失败: ${error}`, { title: '错误', kind: 'error' });
-
-    }
+    console.error('检查更新失败', error);
+    if (!silent) await message(`检查更新失败：${error}`, { title: '检查更新', kind: 'error' });
   } finally {
     isCheckingUpdate.value = false;
   }
@@ -326,824 +176,258 @@ async function checkForUpdates(silent = false) {
 </script>
 
 <template>
-  <main class="app-container" :style="rootStyle">
-    <div class="background-globes" v-if="currentTheme === 'glass'">
-      <div class="globe globe-1"></div>
-      <div class="globe globe-2"></div>
-      <div class="globe globe-3"></div>
+  <main class="app-container" :data-theme="currentTheme">
+    <div v-if="currentTheme === 'glass'" class="background-globes" aria-hidden="true">
+      <div class="globe globe-1"></div><div class="globe globe-2"></div><div class="globe globe-3"></div>
     </div>
-    <!-- Neon grid background -->
-    <div class="background-grid" v-if="currentTheme === 'neon'"></div>
+    <div v-if="currentTheme === 'neon'" class="background-grid" aria-hidden="true"></div>
 
-    <!-- 自定义标题栏 (仅桌面端显示) -->
-    <div class="custom-titlebar" data-tauri-drag-region v-if="!isMobile">
-      <div class="titlebar-drag-area" data-tauri-drag-region></div>
-      <div class="titlebar-controls">
-        <button class="titlebar-btn" @click="minimizeWindow" title="最小化">
-          <svg width="12" height="12" viewBox="0 0 12 12">
-            <rect y="5" width="12" height="2" fill="currentColor" />
-          </svg>
-        </button>
-        <button class="titlebar-btn" @click="toggleMaximize" :title="isMaximized ? '还原' : '最大化'">
-          <svg v-if="!isMaximized" width="12" height="12" viewBox="0 0 12 12">
-            <rect x="1" y="1" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" />
-          </svg>
-          <svg v-else width="12" height="12" viewBox="0 0 12 12">
-            <path d="M3,0 h7 v7 h-2 v2 h-7 v-7 h2 z M3,2 v5 h5 v-5 z" fill="currentColor" />
-          </svg>
-        </button>
-        <button class="titlebar-btn close" @click="closeWindow" title="关闭">
-          <svg width="12" height="12" viewBox="0 0 12 12">
-            <path d="M1,1 L11,11 M11,1 L1,11" stroke="currentColor" stroke-width="2" />
-          </svg>
-        </button>
-      </div>
+    <div v-if="!isMobile" class="custom-titlebar" data-tauri-drag-region>
+      <button @click="appWindow.minimize()" title="最小化">
+        <svg width="12" height="12" viewBox="0 0 12 12"><rect y="5" width="12" height="2" fill="currentColor" /></svg>
+      </button>
+      <button @click="toggleMaximize" :title="isMaximized ? '还原' : '最大化'">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect v-if="!isMaximized" x="1" y="1" width="10" height="10" />
+          <path v-else d="M3 3V1h8v8H9M1 3h8v8H1z" />
+        </svg>
+      </button>
+      <button @click="appWindow.close()" title="关闭">
+        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 1L11 11M11 1L1 11" stroke="currentColor" stroke-width="2" /></svg>
+      </button>
     </div>
 
     <header class="app-header">
       <div class="logo-area">
-        <h1 class="desktop-title">Oh My Class Schedule</h1>
-        <h1 class="mobile-title" style="font-size: 1.1em; padding: 0px;">OMCS</h1>
-      </div>
-
-      <!-- Week Controls - 居中 -->
-      <div class="week-controls" style="font-size: 1em; padding: 0px; ">
-        <button class="nav-btn" @click="selectedWeek > 1 ? selectedWeek-- : null">‹</button>
-        <span class="week-display" @click="showSettings = true">第 {{ selectedWeek }} 周</span>
-        <button class="nav-btn" @click="selectedWeek++">›</button>
-      </div>
-
-      <div class="actions">
-        <button class="settings-btn-glass" @click="showSettings = !showSettings" title="设置"
-          style="font-size: 1em; padding: 0px;">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-            <path
-              d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" />
+        <h1><span class="desktop-title">Oh My Class Schedule</span><span class="mobile-title">OMCS</span></h1>
+        <button type="button" class="weekend-btn" aria-label="临时显示无课的周末" :aria-pressed="showWeekend"
+          :title="showWeekend ? '恢复自动折叠无课周末' : '临时显示无课的周末'" @click="showWeekend = !showWeekend">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 12Q6 4.5 12 4.5T22 12Q18 19.5 12 19.5T2 12Z" />
+            <circle cx="12" cy="12" r="3.2" />
+            <path v-if="!showWeekend" d="M3 3L21 21" />
           </svg>
         </button>
       </div>
+      <div class="week-controls">
+        <button class="nav-btn" aria-label="上一周" :disabled="selectedWeek <= 1" @click="selectedWeek--">‹</button>
+        <button class="week-display" @click="settings?.showModal()">第 {{ selectedWeek }} 周</button>
+        <button class="nav-btn" aria-label="下一周" @click="selectedWeek++">›</button>
+      </div>
+      <button class="settings-btn-glass" @click="settings?.showModal()" title="设置" aria-label="设置">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2Z" />
+        </svg>
+      </button>
     </header>
 
-    <!-- Settings Modal -->
-    <div v-if="showSettings" class="settings-modal-overlay" @click.self="showSettings = false">
-      <div class="settings-modal">
-        <h3>设置</h3>
-
-        <label>主题风格</label>
-        <select v-model="currentTheme" class="theme-select">
-          <option v-for="theme in themes" :key="theme.value" :value="theme.value">
-            {{ theme.name }}
-          </option>
-        </select>
-
-
-        <label>第一周的周一是哪一天？</label>
-        <input type="date" v-model="startSemDate" class="date-input" />
-
-
-        <label>更新设置</label>
-        <div class="setting-row">
-          <span>自动检查更新</span>
-          <input type="checkbox" v-model="autoUpdateEnabled" class="toggle-checkbox" />
-        </div>
-        <button @click="checkForUpdates(false)" class="secondary-btn" :disabled="isCheckingUpdate">
-          {{ isCheckingUpdate ? '检查中...' : '检查更新' }}
+    <dialog ref="settings" aria-labelledby="settings-title" @click.self="settings?.close()">
+      <div class="panel">
+        <h2 id="settings-title">设置</h2>
+        <label>主题风格
+          <select v-model="currentTheme">
+            <option v-for="(name, value) in themes" :key="value" :value="value">{{ name }}</option>
+          </select>
+        </label>
+        <label>第一周的周一
+          <input type="date" :value="startSemDate" min="0001-01-01" max="9999-12-31" required @change="setStart" />
+        </label>
+        <label class="setting-row">每周以周日开头<input type="checkbox" v-model="sundayFirst" /></label>
+        <label class="setting-row">自动检查更新<input type="checkbox" v-model="autoUpdateEnabled" /></label>
+        <button @click="checkForUpdates()" class="secondary-btn" :disabled="isCheckingUpdate">
+          {{ isCheckingUpdate ? '检查中…' : '检查更新' }}
         </button>
-        <div class="settings-divider"></div>
-
-        <label>数据管理</label>
-        <div class="button-group">
-          <button @click="openWebTool" class="secondary-btn">
-            🌍 打开网页转换工具
-          </button>
-          <button @click="handleImport" class="import-btn" :disabled="isImporting">
-            <span v-if="isImporting">导入中...</span>
-            <span v-else>📂 导入课表文件</span>
-          </button>
-        </div>
-
-        <button class="close-btn" @click="showSettings = false">关闭</button>
+        <hr />
+        <AgentPrompt />
+        <button @click="handleImport" class="import-btn" :disabled="isImporting">{{ isImporting ? '导入中…' : '导入课表文件' }}</button>
+        <button class="close-btn" @click="settings?.close()">关闭</button>
       </div>
-    </div>
+    </dialog>
 
     <div class="content-area">
-      <div v-if="courses.length === 0" class="empty-state">
-        <h2>暂无课表数据</h2>
-        <p>请导入 target.txt 课表文件以开始使用。</p>
-        <button @click="handleImport" class="cta-btn">立即导入</button>
+      <div v-if="!courses.length" class="empty-state">
+        <h2>导入你的课表</h2>
+        <p>把提示词和原课表发给你的 Agent，<br />再导入它生成的 TXT 文件。</p>
+        <AgentPrompt />
+        <button @click="handleImport" class="import-btn" :disabled="isImporting">{{ isImporting ? '导入中…' : '导入课表文件' }}</button>
       </div>
-      <ScheduleGrid v-else :courses="courses" :theme="currentTheme" :current-week="selectedWeek"
-        :start-date="startSemDate" />
+      <ScheduleGrid v-else :courses="courses" :theme="currentTheme" :current-week="selectedWeek" :today="today"
+        :start-date="startSemDate" :sunday-first="sundayFirst" :show-weekend="showWeekend" />
     </div>
   </main>
 </template>
 
 <style>
-/* Base Styles will be overridden by inline styles from state */
-:root {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  --primary-color: #6366f1;
-  --bg-gradient: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
-  --text-main: #2c3e50;
-  --glass-bg: rgba(255, 255, 255, 0.7);
-  --glass-border: rgba(255, 255, 255, 0.5);
-  --accent-gradient: linear-gradient(to right, #6366f1, #ec4899);
-}
-
-body {
-  margin: 0;
-  padding: 0;
+:root { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans SC', system-ui, sans-serif; }
+body { margin: 0; overflow: hidden; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; padding: 0; background: none; }
+button:disabled { cursor: default; opacity: 0.5; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.app-container {
+  --primary-color: #4f46e5;
+  --bg-gradient: linear-gradient(135deg, #e0c3fc, #8ec5fc);
+  --text-main: #1e293b;
+  --glass-bg: rgba(255, 255, 255, 0.55);
+  --glass-border: rgba(255, 255, 255, 0.6);
+  --panel: #fff;
+  --action: var(--primary-color);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  height: 100vh;
+  height: 100dvh;
   background: var(--bg-gradient);
   color: var(--text-main);
-  height: 100vh;
-  overflow: hidden;
-  transition: background 0.5s ease, color 0.5s ease;
+  color-scheme: light;
 }
-
-.theme-select {
-  padding: 0.5rem;
-  border-radius: 6px;
-  border: 1px solid var(--glass-border);
-  background: var(--glass-bg);
-  color: var(--text-main);
-  margin-right: 10px;
-  cursor: pointer;
-  outline: none;
+[data-theme='neon'], [data-theme='dark'], [data-theme='forest'] {
+  color-scheme: dark;
+  --panel: #20222b;
+  --glass-border: rgba(255, 255, 255, 0.18);
+  --on-primary: #10151d;
 }
-
+[data-theme='neon'] {
+  --primary-color: #0ff;
+  --bg-gradient: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+  --text-main: #fff;
+  --glass-bg: rgba(10, 10, 20, 0.65);
+}
+[data-theme='paper'] {
+  --primary-color: #444;
+  --bg-gradient: #f7f5f0;
+  --text-main: #333;
+  --glass-bg: rgba(255, 255, 255, 0.95);
+  --glass-border: #dedbd4;
+}
+[data-theme='dark'] {
+  --primary-color: #bb86fc;
+  --bg-gradient: #121212;
+  --text-main: #e0e0e0;
+  --glass-bg: rgba(35, 35, 35, 0.85);
+}
+[data-theme='forest'] {
+  --primary-color: #2e7d32;
+  --on-primary: white;
+  --action: #85e292;
+  --panel: #163524;
+  --bg-gradient: linear-gradient(135deg, #2b580c, #639a67);
+  --text-main: #f1f8e9;
+  --glass-bg: rgba(20, 50, 20, 0.6);
+}
+[data-theme='sunset'] {
+  --primary-color: #c34a19;
+  --bg-gradient: linear-gradient(135deg, #ffecd2, #fcb69f);
+  --text-main: #5d4037;
+  --glass-bg: rgba(255, 255, 255, 0.6);
+  --glass-border: #ffccbc;
+}
+[data-theme='minimal'] {
+  --primary-color: #000;
+  --bg-gradient: #fff;
+  --text-main: #000;
+  --glass-bg: #fff;
+  --glass-border: #eaeaea;
+}
+.background-globes, .background-grid { position: absolute; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
 .background-grid {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  z-index: -1;
-  background-image: linear-gradient(rgba(0, 255, 255, 0.1) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(0, 255, 255, 0.1) 1px, transparent 1px);
-  background-size: 40px 40px;
+  background-image: linear-gradient(#00ffff1a 1px, transparent 1px), linear-gradient(90deg, #00ffff1a 1px, transparent 1px);
   background-size: 40px 40px;
   animation: gridMove 20s linear infinite;
-  will-change: transform;
-  /* GPU hint */
 }
+@keyframes gridMove { to { background-position: 0 40px; } }
+.globe { position: absolute; border-radius: 50%; filter: blur(80px); opacity: 0.6; animation: float 20s infinite ease-in-out; }
+.globe-1 { width: 400px; height: 400px; background: #a5b4fc; top: -100px; left: -100px; }
+.globe-2 { width: 500px; height: 500px; background: #f9a8d4; bottom: -150px; right: -100px; animation-delay: -5s; }
+.globe-3 { width: 300px; height: 300px; background: #67e8f9; top: 40%; left: 30%; animation-delay: -10s; }
+@keyframes float { 50% { transform: translate(30px, -30px); } }
 
-@keyframes gridMove {
-  from {
-    transform: perspective(500px) rotateX(20deg) translateY(0);
-  }
-
-  to {
-    transform: perspective(500px) rotateX(20deg) translateY(40px);
-  }
-}
-
-
-/* Update logo gradient to use variable */
-.logo-area h1 {
-  background: var(--accent-gradient);
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-/* Week Controls */
-.week-controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  /* min-width: 50%; */
-  width: 30vw;
-  width: clamp(155px, 30vw, 600px);
-
-
-  gap: 12px;
-  background: var(--glass-bg);
-  padding: 6px 16px;
-  border-radius: 20px;
-  border: 1px solid var(--glass-border);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
-  /* Enhance depth */
-}
-
-.nav-btn {
-  background: none;
-  border: none;
-  color: var(--text-main);
-  font-size: 1.4rem;
-  /* Larger touch target */
-  cursor: pointer;
-  padding: 0 8px;
-  line-height: 1;
-  opacity: 0.8;
-  transition: all 0.2s;
-}
-
-.nav-btn:hover {
-  color: var(--primary-color);
-  opacity: 1;
-  transform: scale(1.1);
-}
-
-.week-display {
-  font-weight: 700;
-  font-size: 1.1em;
-  cursor: pointer;
-  user-select: none;
-  color: var(--text-main);
-  /* Text shadow for better contrast on complex backgrounds */
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
-}
-
-.week-display:hover {
-  color: var(--primary-color);
-}
-
-/* Icons and Actions */
-.icon-btn {
-  background: none;
-  border: none;
-  font-size: 1.2rem;
-  cursor: pointer;
-  margin-right: 12px;
-}
-
-.icon-btn:hover {
-  transform: scale(1.1);
-}
-
-/* Settings Modal */
-.settings-modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 100;
-  backdrop-filter: blur(4px);
-}
-
-.settings-modal {
-  background: var(--glass-bg);
-  background-color: white;
-  padding: 1.5rem;
-  border-radius: 16px;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
-  width: 320px;
-  max-width: calc(80vw - 32px);
-  max-height: 75vh;
-  overflow-y: auto;
-  overflow-x: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-/* Custom Scrollbar for Settings Modal */
-.settings-modal::-webkit-scrollbar {
-  width: 5px;
-  /* Thinner */
-}
-
-.settings-modal::-webkit-scrollbar-track {
-  background: transparent;
-  margin: 10px 0;
-  /* Float effect */
-}
-
-.settings-modal::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.15);
-  /* Lighter default */
-  border-radius: 10px;
-  /* Fully rounded */
-}
-
-.settings-modal::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.3);
-}
-
-@media (prefers-color-scheme: dark) {
-  .settings-modal::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.15);
-  }
-
-  .settings-modal::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.3);
-  }
-}
-
-.settings-modal h3 {
-  margin-top: 0;
-  color: var(--primary-color);
-}
-
-.settings-modal label {
-  font-weight: 600;
-  font-size: 0.9em;
-  margin-bottom: -0.5rem;
-}
-
-.date-input,
-.theme-select {
-  padding: 0.6rem;
-  border-radius: 6px;
-  border: 1px solid #ccc;
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.hint {
-  font-size: 0.8em;
-  color: #666;
-  margin-top: -0.5rem;
-}
-
-.close-btn {
-  margin-top: 1rem;
-  padding: 0.6rem;
-  background: var(--primary-color);
-  color: white;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-@media (prefers-color-scheme: dark) {
-  .settings-modal {
-    background-color: #2c2c2c;
-    color: white;
-  }
-
-  .date-input,
-  .theme-select {
-    background: #333;
-    color: white;
-    border-color: #555;
-  }
-
-  .hint {
-    color: #aaa;
-  }
-}
-
-.settings-divider {
-  height: 0.02rem;
-  background-color: var(--glass-border);
-  margin: 0.8rem 0;
-  flex-shrink: 0;
-  /* 防止在 flex 容器中被压缩 */
-}
-
-.button-group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.secondary-btn {
-  background: transparent;
-  border: 1px solid var(--primary-color);
-  color: var(--primary-color);
-  padding: 0.6rem;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s;
-  font-weight: 500;
-}
-
-.secondary-btn:hover {
-  background: rgba(99, 102, 241, 0.1);
-}
-
-.settings-modal .import-btn {
-  width: 100%;
-}
-
-.setting-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 0.5rem;
-}
-
-.toggle-checkbox {
-  width: 1.2rem;
-  height: 1.2rem;
-  cursor: pointer;
-}
-
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg-gradient: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-    --text-main: #f1f5f9;
-    --glass-bg: rgba(30, 41, 59, 0.7);
-    --glass-border: rgba(255, 255, 255, 0.1);
-  }
-}
-
-body {
-  margin: 0;
-  padding: 0;
-  background: var(--bg-gradient);
-  color: var(--text-main);
-  height: 100vh;
-  overflow: hidden;
-}
-
-.app-container {
-  height: 100vh;
-  display: flex;
-  /* margin-bottom: 100px; */
-  padding-bottom: 100px;
-  flex-direction: column;
-  position: relative;
-  z-index: 1;
-}
-
-/* Background Animation Globes */
-.background-globes {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  z-index: -1;
-  pointer-events: none;
-}
-
-.globe {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(80px);
-  opacity: 0.6;
-  animation: float 20s infinite ease-in-out;
-  will-change: transform;
-  /* GPU hint */
-}
-
-.globe-1 {
-  width: 400px;
-  height: 400px;
-  background: #a5b4fc;
-  top: -100px;
-  left: -100px;
-  animation-delay: 0s;
-}
-
-.globe-2 {
-  width: 500px;
-  height: 500px;
-  background: #fdf2f8;
-  /* pinkish */
-  bottom: -150px;
-  right: -100px;
-  background: #f9a8d4;
-  animation-delay: -5s;
-}
-
-.globe-3 {
-  width: 300px;
-  height: 300px;
-  background: #67e8f9;
-  /* cyan */
-  top: 40%;
-  left: 30%;
-  opacity: 0.4;
-  animation-delay: -10s;
-}
-
-@keyframes float {
-
-  0%,
-  100% {
-    transform: translate(0, 0);
-  }
-
-  50% {
-    transform: translate(30px, -30px);
-  }
-}
-
-/* Header */
+.custom-titlebar { display: flex; justify-content: flex-end; background: rgba(0, 0, 0, 0.15); padding: 0 8px; user-select: none; }
+.custom-titlebar button { width: 46px; height: 32px; }
+.custom-titlebar button:hover { background: #8080804d; }
+.custom-titlebar button:last-child:hover { background: #e81123; color: white; }
 .app-header {
   margin-top: env(safe-area-inset-top);
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  background: rgba(255, 255, 255, 0.15);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 6px 12px;
+  background: rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid var(--glass-border);
 }
-
-.logo-area {
-  flex: 1;
-}
-
-.actions {
-  flex: 1;
-  display: flex;
-  justify-content: flex-end;
-}
-
-.logo-area h1 {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 700;
-  background: linear-gradient(to right, #6366f1, #ec4899);
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.import-btn,
-.cta-btn {
-  background: #6366f1;
-  color: white;
-  border: none;
-  padding: 0.6rem 1.2rem;
-  border-radius: 8px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s;
-  box-shadow: 0 4px 6px -1px rgba(99, 102, 241, 0.4);
-}
-
-.import-btn:hover,
-.cta-btn:hover {
-  background: #4f46e5;
-  transform: translateY(-1px);
-  box-shadow: 0 6px 8px -1px rgba(99, 102, 241, 0.5);
-}
-
-.import-btn:disabled {
-  opacity: 0.7;
-  cursor: not-allowed;
-}
-
-/* Content */
-.content-area {
-  flex: 1;
-  overflow: hidden;
-  position: relative;
-}
-
-.empty-state {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-  gap: 1rem;
-}
-
-.empty-state h2 {
-  font-size: 2rem;
-  margin: 0;
-  opacity: 0.8;
-}
-
-.empty-state p {
-  opacity: 0.6;
-  margin-bottom: 1rem;
-}
-
-/* ========================================
-   自定义标题栏样式
-======================================== */
-.custom-titlebar {
-  height: 32px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  background: rgba(0, 0, 0, 0.15);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  padding: 0 8px;
-  flex-shrink: 0;
-  user-select: none;
-  -webkit-app-region: drag;
-}
-
-.titlebar-drag-area {
-  flex: 1;
-  height: 100%;
-  -webkit-app-region: drag;
-}
-
-.titlebar-controls {
-  display: flex;
-  -webkit-app-region: no-drag;
-}
-
-.titlebar-btn {
-  width: 46px;
-  height: 32px;
-  border: none;
-  background: transparent;
-  color: var(--text-main);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.15s ease;
-  -webkit-app-region: no-drag;
-}
-
-.titlebar-btn:hover {
-  background: rgba(128, 128, 128, 0.3);
-}
-
-.titlebar-btn.close:hover {
-  background: #e81123;
-  color: white;
-}
-
-/* 玉璃风格设置按钮 */
-.settings-btn-glass {
-  width: 36px;
-  height: 36px;
-  border: none;
-  border-radius: 10px;
+.logo-area, .week-controls { display: flex; align-items: center; gap: 4px; }
+h1 { margin: 0; font-size: 1.35rem; background: linear-gradient(90deg, #6366f1, #ec4899); background-clip: text; -webkit-background-clip: text; color: transparent; }
+.mobile-title { display: none; }
+.week-controls, .settings-btn-glass, .weekend-btn[aria-pressed='true'] {
   background: var(--glass-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   border: 1px solid var(--glass-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+.week-controls { width: clamp(150px, 30vw, 600px); justify-content: space-between; border-radius: 20px; }
+.week-display { font-weight: 700; white-space: nowrap; min-height: 34px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.weekend-btn, .nav-btn, .settings-btn-glass { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0; }
+.settings-btn-glass { justify-self: end; }
+.weekend-btn[aria-pressed='true'] { color: var(--action); }
+.nav-btn { font-size: 1.5rem; line-height: 1; border-radius: 50%; }
+.app-header button:not(:disabled):hover, .secondary-btn:hover, .close-btn:hover { background-color: rgba(128, 128, 160, 0.16); }
+.content-area { flex: 1; min-height: 0; overflow: auto; padding-bottom: env(safe-area-inset-bottom); }
+.empty-state { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
+.empty-state h2 { margin: 0; font-size: 1.65rem; }
+.empty-state p { margin: 0 0 8px; line-height: 1.6; }
+.empty-state button { width: 210px; }
+.empty-state .secondary-btn { background: var(--glass-bg); color: var(--text-main); border-color: var(--glass-border); }
+
+/* 设置和时间编辑统一使用系统弹窗，复用主题和操作按钮。 */
+dialog {
+  width: min(360px, calc(100vw - 32px));
+  max-height: calc(100% - 32px);
+  border: 0;
+  border-radius: 18px;
+  padding: 0;
   color: var(--text-main);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s ease;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  background: var(--panel);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.18);
+  overscroll-behavior: contain;
 }
-
-.settings-btn-glass:hover {
-  background: rgba(255, 255, 255, 0.5);
-  transform: rotate(30deg);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-}
-
-.settings-btn-glass svg {
-  opacity: 0.8;
-}
-
-/* ========================================
-   响应式布局 + 移动端标题
-======================================== */
-.desktop-title {
+dialog::backdrop { background: rgba(13, 17, 30, 0.46); backdrop-filter: blur(4px); }
+.panel { display: flex; flex-direction: column; gap: 12px; padding: 22px; font-size: 0.9375rem; }
+.panel h2 { font-size: 1.25rem; margin: 0 0 4px; }
+.panel hr { width: 100%; border: 0; border-top: 1px solid #8885; margin: 2px 0; }
+.panel select, .panel input:not([type='checkbox']) {
   display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  margin-top: 5px;
+  min-height: 38px;
+  box-sizing: border-box;
+  border: 1px solid #8888;
+  border-radius: 7px;
+  background: var(--panel);
 }
-
-.mobile-title {
-  display: none;
+.setting-row { display: flex; align-items: center; justify-content: space-between; min-height: 30px; cursor: pointer; }
+.setting-row input { margin: 0; width: 20px; height: 20px; cursor: pointer; accent-color: var(--action); }
+.secondary-btn, .close-btn, .import-btn { font-size: 0.9375rem; padding: 9px; min-height: 40px; border-radius: 8px; font-weight: 500; }
+.secondary-btn { border: 1px solid currentColor; color: var(--action); }
+.import-btn { color: var(--on-primary, white); background: var(--primary-color); }
+.import-btn:not(:disabled):hover { filter: brightness(0.92); }
+.close-btn { background: #8881; }
+@media (max-width: 860px) {
+  .desktop-title { display: none; }
+  .mobile-title { display: inline; }
+  h1 { font-size: 1.1rem; }
 }
-
-@media (max-width: 768px) {
-  .desktop-title {
-    display: none;
-  }
-
-  .mobile-title {
-    display: block;
-  }
-
-  .app-header {
-    padding: 8px 1rem;
-  }
-
-  .logo-area h1 {
-    font-size: 1.2rem;
-  }
-
-  .week-controls {
-    padding: 4px 12px;
-    gap: 8px;
-  }
-
-  .nav-btn {
-    font-size: 1.2em;
-    padding: 0 6px;
-    min-width: 32px;
-    min-height: 32px;
-  }
-
-  .icon-btn {
-    min-width: 44px;
-    min-height: 44px;
-    font-size: 1.4rem;
-  }
-
-  /* .custom-titlebar visibility is controlled by v-if="!isMobile" in template now. 
-     Removing CSS display:none allows it to show on small desktop windows. */
+@media (max-width: 400px) {
+  .app-header { padding: 6px; }
+  .logo-area { gap: 2px; }
+  .weekend-btn { width: 32px; }
+  .week-controls { width: 138px; gap: 0; }
+  .week-display { font-size: 0.9375rem; }
+  .nav-btn { width: 32px; }
+  .panel { padding: 16px; }
 }
-
-/* ========================================
-   设置弹窗动画增强
-======================================== */
-.settings-modal-overlay {
-  animation: fadeIn 0.2s ease-out;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }
-
-.settings-modal {
-  animation: slideUp 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-  border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes slideUp {
-  from {
-    opacity: 0;
-    transform: translateY(20px) scale(0.95);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-/* Toggle 开关美化 */
-.toggle-checkbox {
-  appearance: none;
-  width: 44px;
-  height: 24px;
-  background: rgba(120, 120, 128, 0.3);
-  border-radius: 12px;
-  position: relative;
-  cursor: pointer;
-  transition: background 0.2s ease;
-}
-
-.toggle-checkbox::before {
-  content: '';
-  position: absolute;
-  width: 20px;
-  height: 20px;
-  background: white;
-  border-radius: 50%;
-  top: 2px;
-  left: 2px;
-  transition: transform 0.2s ease;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-}
-
-.toggle-checkbox:checked {
-  background: var(--primary-color);
-}
-
-.toggle-checkbox:checked::before {
-  transform: translateX(20px);
-}
-
-/* ========================================
-   透明背景支持 (配合原生窗口效果)
-======================================== */
-html,
-body,
-#app {
-  background: transparent !important;
-}
-
-.app-container {
-  background: var(--bg-gradient);
-  border-radius: 0;
-}
-
-/* Removed desktop-specific overrides to match user preference */
-
-/* ========================================
-   优化字体栈
-======================================== */
-:root {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans SC', 'Noto Sans', system-ui, sans-serif;
-}
-
-/* ========================================
-   全局过渡动画优化
-======================================== */
-* {
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-/* 减少动画 (用户偏好) */
-/* 减少动画 (用户偏好) - Removed to enforce custom animations */
 </style>

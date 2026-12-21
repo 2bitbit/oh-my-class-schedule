@@ -31,5 +31,5 @@ export function weekDays(monday: string, week: number, sundayFirst: boolean, wee
 
 /** 与日期输入框及历史存储共用 YYYY-MM-DD。 */
 function iso(time: number): string {
-	return new Date(time).toISOString().slice(0, 10);
+	return new Date(time).toISOString().split("T")[0];
 }
